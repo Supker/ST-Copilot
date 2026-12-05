@@ -1,5 +1,5 @@
 import { EXT_DISPLAY, CHAR_EDIT_FORMAT_BLOCK, CHAR_CREATE_FORMAT_BLOCK, DEFAULT_CHAR_EDIT_DIRECTIVE } from '../constants.js';
-import { getSettings, getCurrentSession } from '../session.js';
+import { getSettings, getCurrentSession, saveSettings, expandReadOnlyPromptMacros } from '../session.js';
 import { _dbgAdd } from '../utils/util-debug.js';
 import { escHtml } from '../utils/util-dom.js';
 import { _sanitizeProposedTags, applySearchReplaceToField, _repairJSON, _ensureWrapped } from '../utils/util-text.js';
@@ -83,6 +83,7 @@ function buildSingleCharacterBlock(settings, entity) {
         scenario: d.scenario || char.scenario,
         first_mes: d.first_mes || char.first_mes,
         mes_example: d.mes_example || char.mes_example,
+        creator_notes: d.creator_notes || char.creator_notes || char.creatorcomment,
     };
 
     const isMainChar = char.avatar === ctx.characters?.[ctx.characterId]?.avatar;
@@ -129,19 +130,19 @@ export function buildCharacterContextBlock(settings) {
     return `<characters>\n${blocks.join('\n\n')}\n</characters>`;
 }
 
-export function buildCharEditAIInstructions(settings) {
+export function buildCharEditAIInstructions(settings, { previewState = null } = {}) {
     if (!settings.charEditAIEnabled) return '';
-    const baseFields = ['name', 'tags', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'authors_note', 'alternate_greetings', 'system_prompt', 'post_history_instructions'];
+    const baseFields = ['name', 'tags', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'authors_note', 'alternate_greetings', 'creator_notes', 'system_prompt', 'post_history_instructions'];
     const fieldsList = baseFields.filter(k => k === 'name' || getEffectiveCharField(settings, k));
-    
+
     if (settings.includeUserPersonality && !fieldsList.includes('user_persona')) {
         fieldsList.push('user_persona');
     }
     const enabledFields = fieldsList.join(', ') || 'all fields';
-    
+
     const aeCharFields = settings.useAspectEvolutia ? _getAspectEvolutiaCharFields() : null;
     const aeUserFields = settings.useAspectEvolutia && settings.includeUserPersonality ? _getAspectEvolutiaPersonaFields() : null;
-    
+
     let evolutiaDocs = '';
     if (aeCharFields || aeUserFields) {
         evolutiaDocs = `\n\n<aspect_evolutia_integration>\nDynamic fields are currently managing descriptions. To edit them, target their specific virtual names.\n`;
@@ -153,12 +154,15 @@ export function buildCharEditAIInstructions(settings) {
         }
         evolutiaDocs += `Example: <replace field="evolutia_char:FieldName">...</replace>\n</aspect_evolutia_integration>`;
     }
-    
-    const base = (settings.charEditPrompt || DEFAULT_CHAR_EDIT_DIRECTIVE.trim())
+
+    const rawCharEditPrompt = settings.charEditPrompt
+        ? expandReadOnlyPromptMacros(settings.charEditPrompt, { settings, previewState })
+        : DEFAULT_CHAR_EDIT_DIRECTIVE.trim();
+    const base = rawCharEditPrompt
         .replace('{{char_edit_fields}}', enabledFields)
         .replace('{{char_edit_format}}', CHAR_EDIT_FORMAT_BLOCK)
         .replace('{{char_create_format}}', CHAR_CREATE_FORMAT_BLOCK);
-        
+
     return _ensureWrapped(`${base}${evolutiaDocs}`, 'character_management');
 }
 
@@ -216,11 +220,30 @@ export function groupChangesByCharacter(changes) {
     const ctx = SillyTavern.getContext();
     const entities = getActiveCharacterEntities();
     const groups = new Map();
-
+    const isGroup = !!ctx.groupId;
     for (const change of changes) {
-        let resolvedChar = change.char ? resolveCharacterByName(change.char, entities) : null;
+        // Group identity comes from the host context, not current member count. Names
+        // are accepted only when unique; avatar IDs are the stable group member key.
+        let resolvedChar = null;
+        if (change.char && isGroup) {
+            const requested = String(change.char).trim();
+            const byAvatar = entities.filter(entity => String(entity.avatar) === requested);
+            const byName = entities.filter(entity => String(entity.char.name || '').trim().toLowerCase() === requested.toLowerCase());
+            if (byAvatar.length === 1) resolvedChar = byAvatar[0].char;
+            else if (byAvatar.length === 0 && byName.length === 1) resolvedChar = byName[0].char;
+        } else if (change.char) {
+            resolvedChar = resolveCharacterByName(change.char, entities);
+        }
         if (!resolvedChar) {
-            if (entities.length === 1) resolvedChar = entities[0].char;
+            // In a group chat never guess which card an edit belongs to (user_persona is not tied to a card).
+            if (isGroup && (change.char || change.field !== 'user_persona')) {
+                _dbgAdd('CHAR_ROUTE_UNRESOLVED', { char: change.char || null, field: change.field, action: change.action });
+                toastr.warning(change.char
+                    ? `[CharEdit] Character "${change.char}" is not a unique active group member \u2014 edit to "${change.field}" skipped.`
+                    : `[CharEdit] Edit to "${change.field}" has no target character in a group chat \u2014 skipped.`, EXT_DISPLAY, { timeOut: 8000 });
+                continue;
+            }
+            if (!isGroup && entities.length === 1) resolvedChar = entities[0].char;
             else resolvedChar = ctx.characters?.[ctx.characterId] || entities[0]?.char || null;
         }
         if (!resolvedChar) continue;
@@ -231,138 +254,459 @@ export function groupChangesByCharacter(changes) {
     return Array.from(groups.values());
 }
 
+const _EDIT_BLOCK_NAMES = 'character-(?:changes|edits?)';
+const _CREATE_BLOCK_NAMES = 'character-(?:creation|create)';
+
+/** Closed fenced block first; otherwise an unterminated one running to the end of the text (streaming). */
+function _findFencedBlock(text, namesPattern) {
+    const closed = String(text || '').match(new RegExp('```(' + namesPattern + ')(?![\\w-])[ \\t]*\\r?\\n?([\\s\\S]*?)```'));
+    if (closed) return { raw: closed[0], name: closed[1], content: closed[2], start: closed.index, end: closed.index + closed[0].length, closed: true };
+    const open = String(text || '').match(new RegExp('```(' + namesPattern + ')(?![\\w-])[ \\t]*\\r?\\n?([\\s\\S]*)$'));
+    return open ? { raw: open[0], name: open[1], content: open[2], start: open.index, end: open.index + open[0].length, closed: false } : null;
+}
+
+/** Return every exact closed block and, when present, only the final open streaming block. */
+function _findFencedBlocks(text, namesPattern) {
+    const source = String(text || '');
+    const closedRe = new RegExp('```(' + namesPattern + ')(?![\\w-])[ \\t]*\\r?\\n?([\\s\\S]*?)```', 'g');
+    const blocks = [];
+    let match, lastEnd = 0;
+    while ((match = closedRe.exec(source)) !== null) {
+        blocks.push({ raw: match[0], name: match[1], content: match[2], start: match.index, end: closedRe.lastIndex, closed: true });
+        lastEnd = closedRe.lastIndex;
+    }
+    const tail = source.slice(lastEnd);
+    const openRe = new RegExp('(?:^|\\r?\\n)[ \\t]*```(' + namesPattern + ')(?![\\w-])[ \\t]*\\r?\\n?([\\s\\S]*)$');
+    const open = openRe.exec(tail);
+    if (open) {
+        const start = lastEnd + open.index + open[0].indexOf('```');
+        const raw = source.slice(start);
+        blocks.push({ raw, name: open[1], content: open[2], start, end: source.length, closed: false });
+    }
+    return blocks;
+}
+
+function _extractFencedBlock(text, namesPattern) {
+    return _findFencedBlock(text, namesPattern)?.content ?? null;
+}
+
+function _extractFencedBlocks(text, namesPattern) {
+    return _findFencedBlocks(text, namesPattern).map(block => block.content);
+}
+
+function _stripFencedBlock(text, namesPattern) {
+    return text
+        .replace(new RegExp('```' + namesPattern + '(?![\\w-])[\\s\\S]*?```', 'g'), '')
+        .replace(new RegExp('```' + namesPattern + '(?![\\w-])[\\s\\S]*', 'g'), '')
+        .trim();
+}
+
 function _parseTagAttrs(attrStr) {
     const attrs = {};
-    const re = /([\w-]+)="([^"]*)"/g;
+    const re = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
     let m;
-    while ((m = re.exec(attrStr || '')) !== null) attrs[m[1]] = m[2];
+    while ((m = re.exec(attrStr || '')) !== null) attrs[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
+    if (attrs.proposal_id) attrs.proposal_id = attrs.proposal_id.replace(/&(?:amp|quot|lt|gt|apos);/g, entity => ({ '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&apos;': "'" })[entity]);
     return attrs;
 }
 
+function _encodeCharacterTagText(value) {
+    return String(value ?? '').replace(/&/g, '&#38;').replace(/</g, '&#60;').replace(/>/g, '&#62;').replace(/`/g, '&#96;');
+}
+
+function _decodeCharacterTagText(value) {
+    return String(value ?? '').replace(/&#(38|60|62|96);/g, (_, code) => ({ 38: '&', 60: '<', 62: '>', 96: '`' })[code]);
+}
+
 function _matchTagsWithAttrs(xml, tagName) {
-    const re = new RegExp(`<${tagName}((?:\\s+[\\w-]+="[^"]*")*)\\s*>([\\s\\S]*?)<\\/${tagName}>`, 'g');
     const out = [];
-    let m;
-    while ((m = re.exec(xml)) !== null) out.push({ attrs: _parseTagAttrs(m[1]), content: m[2] });
+    const source = String(xml || '');
+    const stack = [];
+    let cursor = 0;
+    while (cursor < source.length) {
+        const start = source.indexOf('<', cursor);
+        if (start < 0) break;
+        if (source.startsWith('<!--', start)) {
+            const end = source.indexOf('-->', start + 4);
+            if (end < 0) break;
+            cursor = end + 3; continue;
+        }
+        if (source.startsWith('<![CDATA[', start)) {
+            const end = source.indexOf(']]>', start + 9);
+            if (end < 0) break;
+            cursor = end + 3; continue;
+        }
+        // Diff fences and prose may contain angle brackets. Only scan real XML-like tokens;
+        // in particular `<<<<<<< SEARCH` must not start an attribute-quote scan.
+        if (!/[A-Za-z/!?]/.test(source[start + 1] || '')) { cursor = start + 1; continue; }
+        let end = start + 1, quote = null;
+        for (; end < source.length; end++) {
+            const ch = source[end];
+            if (quote) { if (ch === quote) quote = null; }
+            else if (ch === '"' || ch === "'") quote = ch;
+            else if (ch === '>') break;
+        }
+        if (end >= source.length) break;
+        const token = source.slice(start + 1, end);
+        const close = /^\s*\/\s*([A-Za-z][\w:-]*)/.exec(token);
+        if (close) {
+            const name = close[1];
+            const top = stack.at(-1);
+            if (top?.name === name) {
+                stack.pop();
+                if (!stack.length && name === tagName) {
+                    out.push({
+                        attrs: _parseTagAttrs(top.attrs), content: source.slice(top.contentStart, start),
+                        start: top.start, end: end + 1, contentStart: top.contentStart, contentEnd: start,
+                    });
+                }
+            }
+            cursor = end + 1; continue;
+        }
+        const open = /^\s*([A-Za-z][\w:-]*)([\s\S]*)$/.exec(token);
+        if (!open) { cursor = end + 1; continue; }
+        const selfClosing = /\/\s*$/.test(open[2]);
+        if (!selfClosing) stack.push({ name: open[1], attrs: open[2], start, contentStart: end + 1 });
+        cursor = end + 1;
+    }
     return out;
 }
 
-export function parseCharChangesFromText(text) {
-    let raw = null;
-    const strict = text.match(/```character-changes\s*([\s\S]*?)```/);
-    if (strict) raw = strict[1];
-    else {
-        const open = text.match(/```character-changes\s*([\s\S]*?)(?=```|$)/);
-        if (open) raw = open[1];
-    }
-    if (!raw) return null;
-    const xml = _repairCharChangesXML(raw);
-    const changes = [];
+const _FIELD_ALIASES = {
+    first_message: 'first_mes', greeting: 'first_mes',
+    example_dialogue: 'mes_example', example_dialogues: 'mes_example', mes_examples: 'mes_example', examples: 'mes_example',
+    main_prompt: 'system_prompt', system_prompt_override: 'system_prompt',
+    post_history: 'post_history_instructions', jailbreak: 'post_history_instructions',
+    persona: 'user_persona', persona_description: 'user_persona',
+    alternate_greeting: 'alternate_greetings', alt_greetings: 'alternate_greetings',
+    author_note: 'authors_note', authors_notes: 'authors_note',
+    creator_note: 'creator_notes', creatornotes: 'creator_notes', creatorcomment: 'creator_notes', creator_comment: 'creator_notes',
+};
 
+export function normalizeCharField(field) {
+    const f = String(field ?? '').trim();
+    if (/^evolutia_(?:char|user):/i.test(f)) return f;
+    const key = f.toLowerCase().replace(/[\s-]+/g, '_');
+    return _FIELD_ALIASES[key] || key;
+}
+
+const _DIFF_MARKER_RE = /<{5,}[ \t]*(?:SEARCH|ANCHOR)/;
+
+export function parseAnchorPatches(content) {
+    const patches = [];
+    const openRe = /<{5,}[ \t]*(?:SEARCH|ANCHOR)(?![A-Za-z])/g;
+    const opens = [];
+    let m;
+    while ((m = openRe.exec(content)) !== null) opens.push({ start: m.index, end: m.index + m[0].length });
+
+    for (let i = 0; i < opens.length; i++) {
+        const segEnd = i + 1 < opens.length ? opens[i + 1].start : content.length;
+        const seg = content.slice(opens[i].end, segEnd);
+        const sep = /(?:^|\r?\n)[ \t]*={5,}[ \t]*(?=\r?\n|$)/.exec(seg);
+        if (!sep) continue;
+
+        const anchor = seg.slice(0, sep.index).replace(/^[ \t]*\r?\n/, '').trim();
+        if (!anchor) continue;
+
+        let rest = seg.slice(sep.index + sep[0].length).replace(/^\r?\n/, '');
+        const close = /(?:^|\r?\n)[ \t]*>{5,}[ \t]*REPLACE/.exec(rest);
+        const replacement = close ? rest.slice(0, close.index) : rest.replace(/(?:\r?\n)+$/, '');
+        patches.push({ search: anchor, replace: replacement });
+    }
+    return patches;
+}
+
+export function parseCharChangesFromText(text) {
+    const blocks = _findFencedBlocks(text, _EDIT_BLOCK_NAMES);
+    if (!blocks.length) return null;
+    const allChanges = [];
+    const sanitizeIf = (field, v) => field === 'tags' ? _sanitizeProposedTags(v) : v;
+
+    for (const [blockIndex, block] of blocks.entries()) {
+    const xml = block.content;
+    const contentOffset = block.start + block.raw.indexOf(block.content);
+    const changes = [];
     const replaceByKey = {};
-    for (const { attrs, content } of _matchTagsWithAttrs(xml, 'replace')) {
-        const field = attrs.field;
-        if (!field) continue;
+    const tagRanges = [];
+    const withSlot = (item, tagName, match) => {
+        item.sourceOriginalProposalId = item.proposalId || null;
+        item.sourceBlockIndex = blockIndex;
+        item.sourceTagName = tagName;
+        item.sourceTagStart = contentOffset + match.start;
+        item.sourceTagEnd = contentOffset + match.end;
+        item.sourceContentStart = contentOffset + match.contentStart;
+        item.sourceContentEnd = contentOffset + match.contentEnd;
+        const range = { start: match.start, end: match.end, tagName, item, sourceTagStart: item.sourceTagStart, sourceTagEnd: item.sourceTagEnd,
+            sourceContentStart: item.sourceContentStart, sourceContentEnd: item.sourceContentEnd,
+            patchCount: item.action === 'replace' ? item.patches?.length || 0 : 0 };
+        const sourceRange = { ...range }; delete sourceRange.item;
+        item.sourceRanges = [sourceRange];
+        tagRanges.push(range);
+        return item;
+    };
+    for (const match of _matchTagsWithAttrs(xml, 'replace')) {
+        const { attrs, content } = match;
+        const field = normalizeCharField(attrs.field);
+        if (!attrs.field || !field) continue;
         const charName = attrs.char || null;
         const index = attrs.index ? parseInt(attrs.index, 10) : undefined;
-        const key = `${charName || ''}::${field}${index !== undefined ? `_${index}` : ''}`;
+        const key = `${attrs.proposal_id || ''}::${charName || ''}::${field}${index !== undefined ? `_${index}` : ''}`;
 
-        const diffRe = /<<<<<<< (?:SEARCH|ANCHOR)\r?\n([\s\S]*?)\r?\n=+\r?\n([\s\S]*?)\r?\n>>>>>>> REPLACE/g;
-        let diffMatch;
-        const patches = [];
-        while ((diffMatch = diffRe.exec(content)) !== null) {
-            let searchVal = diffMatch[1];
-            let replaceVal = diffMatch[2];
-            if (field === 'tags') { searchVal = _sanitizeProposedTags(searchVal); replaceVal = _sanitizeProposedTags(replaceVal); }
-            patches.push({ search: searchVal, replace: replaceVal });
-        }
+        const decodedContent = _decodeCharacterTagText(content);
+        const patches = parseAnchorPatches(content).map(p => ({ search: sanitizeIf(field, _decodeCharacterTagText(p.search)), replace: sanitizeIf(field, _decodeCharacterTagText(p.replace)) }));
         if (!patches.length) {
-            const searchOnly = content.match(/<<<<<<< (?:SEARCH|ANCHOR)\r?\n([\s\S]*?)\r?\n=+/);
-            if (searchOnly) {
-                let searchVal = searchOnly[1];
-                if (field === 'tags') searchVal = _sanitizeProposedTags(searchVal);
-                patches.push({ search: searchVal, replace: '' });
+            // A diff marker without a parsable patch (also the normal state while a patch is still streaming)
+            // must never degrade into a full overwrite.
+            if (_DIFF_MARKER_RE.test(content)) {
+                _dbgAdd('CHAR_PATCH_UNPARSEABLE', { field, char: charName, preview: content.slice(0, 160) });
+                continue;
             }
-        }
-        if (!patches.length) {
-            let val = content.trim();
-            if (field === 'tags') val = _sanitizeProposedTags(val);
-            const item = { field, action: 'overwrite', value: val, char: charName };
+            const value = attrs.value_encoding === 'escaped-v1' ? decodedContent : decodedContent.trim();
+            const item = withSlot({ proposalId: attrs.proposal_id, field, action: 'overwrite', value: sanitizeIf(field, value), char: charName }, 'replace', match);
             if (index !== undefined) item.index = index;
             changes.push(item);
             continue;
         }
         if (!replaceByKey[key]) {
-            const item = { field, action: 'replace', patches, char: charName };
+            const item = withSlot({ proposalId: attrs.proposal_id, field, action: 'replace', patches, char: charName }, 'replace', match);
             if (index !== undefined) item.index = index;
             replaceByKey[key] = item;
         } else {
             replaceByKey[key].patches.push(...patches);
+            const range = withSlot({ proposalId: attrs.proposal_id, field, action: 'replace', patches, char: charName }, 'replace', match).sourceRanges[0];
+            replaceByKey[key].sourceRanges.push(range);
         }
     }
     for (const item of Object.values(replaceByKey)) changes.push(item);
 
-    for (const { attrs, content } of _matchTagsWithAttrs(xml, 'overwrite')) {
+    for (const match of _matchTagsWithAttrs(xml, 'overwrite')) {
+        const { attrs, content } = match;
         if (!attrs.field) continue;
-        let val = content.trim();
-        if (attrs.field === 'tags') val = _sanitizeProposedTags(val);
-        const item = { field: attrs.field, action: 'overwrite', value: val, char: attrs.char || null };
+        const field = normalizeCharField(attrs.field);
+        const decoded = _decodeCharacterTagText(content);
+        const value = attrs.value_encoding === 'escaped-v1' ? decoded : decoded.trim();
+        const item = withSlot({ proposalId: attrs.proposal_id, field, action: 'overwrite', value: sanitizeIf(field, value), char: attrs.char || null }, 'overwrite', match);
         if (attrs.index) item.index = parseInt(attrs.index, 10);
         changes.push(item);
     }
 
-    for (const { attrs, content } of _matchTagsWithAttrs(xml, 'append')) {
+    // <append>: "add a new greeting" for alternate_greetings, plain end-of-field text for everything else.
+    for (const match of _matchTagsWithAttrs(xml, 'append')) {
+        const { attrs, content } = match;
         if (!attrs.field) continue;
-        let val = content.trim();
-        if (attrs.field === 'tags') val = _sanitizeProposedTags(val);
-        changes.push({ field: attrs.field, action: 'append', value: val, char: attrs.char || null });
+        const field = normalizeCharField(attrs.field);
+        const action = field === 'alternate_greetings' ? 'append' : 'append_text';
+        const decoded = _decodeCharacterTagText(content);
+        const value = attrs.value_encoding === 'escaped-v1' ? decoded : decoded.trim();
+        const item = withSlot({ proposalId: attrs.proposal_id, field, action, value: sanitizeIf(field, value), char: attrs.char || null }, 'append', match);
+        if (action === 'append_text' && attrs.index) item.index = parseInt(attrs.index, 10);
+        changes.push(item);
     }
 
-    for (const { attrs, content } of _matchTagsWithAttrs(xml, 'prepend')) {
+    for (const match of _matchTagsWithAttrs(xml, 'prepend')) {
+        const { attrs, content } = match;
         if (!attrs.field) continue;
-        let val = content.trim();
-        if (attrs.field === 'tags') val = _sanitizeProposedTags(val);
-        const item = { field: attrs.field, action: 'prepend', value: val, char: attrs.char || null };
+        const field = normalizeCharField(attrs.field);
+        const decoded = _decodeCharacterTagText(content);
+        const value = attrs.value_encoding === 'escaped-v1' ? decoded : decoded.trim();
+        const item = withSlot({ proposalId: attrs.proposal_id, field, action: 'prepend', value: sanitizeIf(field, value), char: attrs.char || null }, 'prepend', match);
         if (attrs.index) item.index = parseInt(attrs.index, 10);
         changes.push(item);
     }
 
-    for (const { attrs, content } of _matchTagsWithAttrs(xml, 'append_text')) {
+    for (const match of _matchTagsWithAttrs(xml, 'append_text')) {
+        const { attrs, content } = match;
         if (!attrs.field) continue;
-        let val = content.trim();
-        if (attrs.field === 'tags') val = _sanitizeProposedTags(val);
-        const item = { field: attrs.field, action: 'append_text', value: val, char: attrs.char || null };
+        const field = normalizeCharField(attrs.field);
+        const decoded = _decodeCharacterTagText(content);
+        const value = attrs.value_encoding === 'escaped-v1' ? decoded : decoded.trim();
+        const item = withSlot({ proposalId: attrs.proposal_id, field, action: 'append_text', value: sanitizeIf(field, value), char: attrs.char || null }, 'append_text', match);
         if (attrs.index) item.index = parseInt(attrs.index, 10);
         changes.push(item);
     }
 
-    return changes.length ? changes : null;
+    tagRanges.sort((a, b) => a.start - b.start);
+    tagRanges.forEach((range, itemIndex) => { range.item.sourceSlotIndex ??= itemIndex; });
+    if (_DIFF_MARKER_RE.test(xml) && /<replace\b[^>]*>[\s\S]*$/.test(xml) && !/<replace\b[^>]*>[\s\S]*?<\/replace\s*>/.test(xml)) {
+        _dbgAdd('CHAR_PATCH_UNPARSEABLE', { preview: xml.slice(-160) });
+    }
+    // A duplicate explicit ID is malformed input; derive a stable slot-specific replacement.
+    for (const change of changes) {
+        change.sourceSlotIndex = tagRanges.findIndex(range => range.item === change);
+        allChanges.push(change);
+    }
+    }
+
+    const ids = new Set();
+    for (const change of allChanges) if (change.proposalId) ids.add(change.proposalId);
+    const generatedOccurrences = new Map();
+    if (!allChanges.length) return null;
+    allChanges.forEach((change, index) => {
+        const explicit = typeof change.proposalId === 'string' && change.proposalId.trim();
+        if (explicit && !allChanges.slice(0, index).some(prior => prior.proposalId === change.proposalId)) return;
+        const stableFields = { ...change };
+        delete stableFields.proposalId;
+        delete stableFields.sourceOriginalProposalId;
+        delete stableFields.char;
+        delete stableFields.sourceTagStart; delete stableFields.sourceTagEnd; delete stableFields.sourceContentStart; delete stableFields.sourceContentEnd;
+        delete stableFields.sourceBlockIndex; delete stableFields.sourceTagName; delete stableFields.sourceSlotIndex; delete stableFields.sourceTagIndex;
+        delete stableFields.sourceRanges;
+        const serialized = JSON.stringify(stableFields);
+        let hash = 2166136261;
+        for (let i = 0; i < serialized.length; i++) { hash ^= serialized.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+        const stableKey = (hash >>> 0).toString(36);
+        const occurrence = generatedOccurrences.get(stableKey) || 0;
+        generatedOccurrences.set(stableKey, occurrence + 1);
+        const base = `character_${stableKey}_${occurrence}`;
+        let candidate = base, suffix = 0;
+        while (ids.has(candidate)) candidate = `${base}_${++suffix}`;
+        change.proposalId = candidate;
+        ids.add(candidate);
+    });
+    return allChanges;
+}
+
+/** Patch only the text body of the exact parsed XML tags; all other source bytes remain untouched. */
+export function replaceCharacterChangesAtSourceSlots(text, updates) {
+    let source = String(text || '');
+    const parsed = parseCharChangesFromText(source) || [];
+    const replacements = [];
+    for (const update of updates || []) {
+        const matches = parsed.filter(change => change.sourceBlockIndex === update.sourceBlockIndex && change.sourceSlotIndex === update.sourceSlotIndex);
+        if (matches.length !== 1 || !Number.isInteger(matches[0].sourceContentStart) || !Number.isInteger(matches[0].sourceContentEnd)) return null;
+        const current = matches[0];
+        if (current.sourceTagName !== update.sourceTagName || current.action !== update.action || current.field !== update.field) return null;
+        const renderPatchGroup = patches => (patches || []).map(patch => `\n<<<<<<< SEARCH\n${_encodeCharacterTagText(patch.search || '')}\n=======\n${_encodeCharacterTagText(patch.replace || '')}\n>>>>>>> REPLACE\n`).join('');
+        if (update.action === 'replace') {
+            const ranges = current.sourceRanges?.length ? current.sourceRanges : [{ sourceContentStart: current.sourceContentStart, sourceContentEnd: current.sourceContentEnd, patchCount: (current.patches || []).length }];
+            let patchIndex = 0;
+            ranges.forEach((range, rangeIndex) => {
+                const remaining = (update.patches || []).length - patchIndex;
+                const count = rangeIndex === ranges.length - 1 ? remaining : Math.min(Math.max(0, range.patchCount || 0), remaining);
+                const group = (update.patches || []).slice(patchIndex, patchIndex + count);
+                patchIndex += count;
+                replacements.push({ start: range.sourceContentStart, end: range.sourceContentEnd, content: renderPatchGroup(group) });
+            });
+        } else {
+            replacements.push({ start: current.sourceContentStart, end: current.sourceContentEnd, content: _encodeCharacterTagText(update.value ?? '') });
+            const opening = source.slice(current.sourceTagStart, current.sourceContentStart);
+            const encodingAttr = /\bvalue_encoding\s*=\s*(["'])(.*?)\1/;
+            const existingEncoding = encodingAttr.exec(opening);
+            if (existingEncoding) {
+                const valueStart = current.sourceTagStart + existingEncoding.index + existingEncoding[0].indexOf(existingEncoding[2]);
+                replacements.push({ start: valueStart, end: valueStart + existingEncoding[2].length, content: 'escaped-v1' });
+            } else {
+                replacements.push({ start: current.sourceContentStart - 1, end: current.sourceContentStart - 1, content: ' value_encoding="escaped-v1"' });
+            }
+        }
+        if (typeof update.proposalId === 'string' && update.proposalId && update.proposalId !== current.proposalId) {
+            const ranges = current.sourceRanges?.length ? current.sourceRanges : [current];
+            for (const range of ranges) {
+                const tagStart = range.sourceTagStart ?? current.sourceTagStart;
+                const contentStart = range.sourceContentStart ?? current.sourceContentStart;
+                const opening = source.slice(tagStart, contentStart);
+                const attrRe = /(\bproposal_id\s*=\s*)(["'])(.*?)\2|(\bproposal_id\s*=\s*)([^\s>]+)/;
+                const attr = attrRe.exec(opening);
+                if (attr) {
+                    const prefixLength = attr[1]?.length ?? attr[4].length;
+                    const quoteLength = attr[2] ? 1 : 0;
+                    const valueStart = tagStart + attr.index + prefixLength + quoteLength;
+                    const valueEnd = valueStart + (attr[3] ?? attr[5]).length;
+                    replacements.push({ start: valueStart, end: valueEnd, content: update.proposalId.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') });
+                } else {
+                    const insertAt = contentStart - 1;
+                    replacements.push({ start: insertAt, end: insertAt, content: ` proposal_id="${update.proposalId.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"` });
+                }
+            }
+        }
+    }
+    replacements.sort((a, b) => b.start - a.start);
+    for (const replacement of replacements) source = source.slice(0, replacement.start) + replacement.content + source.slice(replacement.end);
+    const reparsed = parseCharChangesFromText(source) || [];
+    for (const update of updates || []) {
+        const actual = reparsed.find(change => change.sourceBlockIndex === update.sourceBlockIndex && change.sourceSlotIndex === update.sourceSlotIndex);
+        if (!actual || actual.proposalId !== update.proposalId || actual.field !== update.field || actual.action !== update.action || (update.action === 'replace'
+            ? JSON.stringify(actual.patches) !== JSON.stringify(update.patches)
+            : String(actual.value ?? '') !== String(update.value ?? ''))) return null;
+    }
+    return source;
+}
+
+export function hasOpaqueCharacterChangeSource(text) {
+    const blocks = _findFencedBlocks(text, _EDIT_BLOCK_NAMES);
+    const supported = new Set(['replace', 'overwrite', 'append_text', 'append', 'prepend']);
+    const acceptedTagStarts = new Set();
+    for (const change of parseCharChangesFromText(text) || []) {
+        for (const range of change.sourceRanges || []) if (Number.isInteger(range.sourceTagStart)) acceptedTagStarts.add(range.sourceTagStart);
+        if (Number.isInteger(change.sourceTagStart)) acceptedTagStarts.add(change.sourceTagStart);
+    }
+    for (const block of blocks) {
+        const body = block.content;
+        const contentOffset = block.start + block.raw.indexOf(block.content);
+        const stack = [];
+        let cursor = 0;
+        while (cursor < body.length) {
+            const start = body.indexOf('<', cursor);
+            if (start < 0) break;
+            if (body.startsWith('<!--', start)) {
+                const end = body.indexOf('-->', start + 4);
+                if (end < 0) return true;
+                cursor = end + 3; continue;
+            }
+            if (body.startsWith('<![CDATA[', start)) {
+                const end = body.indexOf(']]>', start + 9);
+                if (end < 0) return true;
+                cursor = end + 3; continue;
+            }
+            if (!/[A-Za-z/!?]/.test(body[start + 1] || '')) { cursor = start + 1; continue; }
+            let end = start + 1, quote = null;
+            for (; end < body.length; end++) {
+                const ch = body[end];
+                if (quote) { if (ch === quote) quote = null; }
+                else if (ch === '"' || ch === "'") quote = ch;
+                else if (ch === '>') break;
+            }
+            if (end >= body.length || quote) return true;
+            const token = body.slice(start + 1, end);
+            const close = /^\s*\/\s*([A-Za-z][\w:-]*)/.exec(token);
+            if (close) {
+                const top = stack.pop();
+                if (!top || top.name !== close[1]) return true;
+                if (!stack.length && supported.has(top.name) && !acceptedTagStarts.has(contentOffset + top.start)) return true;
+                cursor = end + 1; continue;
+            }
+            const open = /^\s*([A-Za-z][\w:-]*)([\s\S]*)$/.exec(token);
+            if (!open) return true;
+            const name = open[1];
+            const attrs = open[2] || '';
+            if (!supported.has(name) || !/\bfield\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/.test(attrs) || stack.length) return true;
+            if (/\/\s*$/.test(attrs)) return true;
+            stack.push({ name, start });
+            cursor = end + 1;
+        }
+        if (stack.length) return true;
+    }
+    return false;
 }
 
 export function _repairCharChangesXML(raw) {
     let s = raw;
     const TAGS = ['replace', 'overwrite', 'append_text', 'append', 'prepend'];
 
+    // Close tags that were opened but never closed (truncated output). Diff markers are NOT repaired:
+    // a half-written patch is detected and skipped by the parser instead.
     for (const tag of TAGS) {
         const openRe = new RegExp(`<${tag}(\\s[^>]*)?>`, 'g');
-        const closeRe = new RegExp(`</${tag}>`, 'g');
-        const parts = [];
-        let lastIdx = 0;
+        const closeRe = new RegExp(`</${tag}\\s*>`, 'g');
         let openMatch;
-        openRe.lastIndex = 0;
         const opens = [];
         while ((openMatch = openRe.exec(s)) !== null) opens.push(openMatch.index);
-
         if (opens.length === 0) continue;
         const closes = [];
         let cm;
-        closeRe.lastIndex = 0;
         while ((cm = closeRe.exec(s)) !== null) closes.push(cm.index);
-
         if (opens.length <= closes.length) continue;
 
-        const result = [];
-        let cursor = 0;
         for (let i = 0; i < opens.length; i++) {
             const openStart = opens[i];
             const nextOpen = opens[i + 1] ?? Infinity;
@@ -374,66 +718,117 @@ export function _repairCharChangesXML(raw) {
                 for (let j = i + 1; j < opens.length; j++) opens[j] += shift;
                 for (let j = 0; j < closes.length; j++) { if (closes[j] >= insertAt) closes[j] += shift; }
                 closes.push(insertAt);
-                closes.sort((a, b) => a - b);
+                closes.sort((x, y) => x - y);
             }
         }
     }
-
-    s = s.replace(/(<<<<<<< (?:SEARCH|ANCHOR)\r?\n[\s\S]*?)(?=<<<<<<< (?:SEARCH|ANCHOR)|$)/g, (m) => {
-        if (!/=+\r?\n/.test(m) && !m.includes('=======')) return m + '\n=======\n>>>>>>> REPLACE\n';
-        if (!m.includes('>>>>>>> REPLACE')) return m + '\n>>>>>>> REPLACE\n';
-        return m;
-    });
-
     return s;
 }
 
+/** Remove only terminal tags (or an otherwise empty fence) from their original ranges. */
+export function removeCharacterChangesAtSourceSlots(text, parsed, terminal) {
+    const source = String(text || '');
+    if (!terminal.size) return source;
+    const blocks = _findFencedBlocks(source, _EDIT_BLOCK_NAMES);
+    const removed = new Set();
+    let result = source;
+    for (let index = blocks.length - 1; index >= 0; index--) {
+        const block = blocks[index];
+        const changes = parsed.filter(change => change.sourceBlockIndex === index && terminal.has(change));
+        if (!changes.length || hasOpaqueCharacterChangeSource(block.raw)) continue;
+        const ranges = changes.flatMap(change => change.sourceRanges).sort((a, b) => b.start - a.start);
+        let remaining = block.content;
+        for (const { start, end } of ranges) remaining = remaining.slice(0, start) + remaining.slice(end);
+        const contentStart = block.raw.indexOf(block.content);
+        const replacement = remaining.trim() ? block.raw.slice(0, contentStart) + remaining + block.raw.slice(contentStart + block.content.length) : '';
+        result = result.slice(0, block.start) + replacement + result.slice(block.end);
+        changes.forEach(change => removed.add(change));
+    }
+    // Removing an earlier duplicate can change a later fallback ID. Retain
+    // the original source whenever cleanup would reassign a sibling owner.
+    const identities = changes => changes.map(change => [change.proposalId, change.sourceOriginalProposalId]);
+    const expected = parsed.filter(change => !removed.has(change));
+    const actual = parseCharChangesFromText(result) || [];
+    return JSON.stringify(identities(actual)) === JSON.stringify(identities(expected)) ? result : source;
+}
+
 export function stripCharChangesBlock(text) {
-    return text
-        .replace(/```character-changes[\s\S]*?```/g, '')
-        .replace(/```character-changes[\s\S]*/g, '')
-        .trim();
+    const closedRe = new RegExp('```' + _EDIT_BLOCK_NAMES + '(?![\\w-])[ \\t]*\\r?\\n?[\\s\\S]*?```', 'g');
+    let source = String(text || ''), preservedUnknown = false;
+    source = source.replace(closedRe, block => {
+        if (parseCharChangesFromText(block)?.length && !hasOpaqueCharacterChangeSource(block)) return '';
+        preservedUnknown = true;
+        return block;
+    });
+    const markerRe = new RegExp('```' + _EDIT_BLOCK_NAMES + '(?![\\w-])', 'g');
+    const openMarker = [...source.matchAll(markerRe)].at(-1)?.index;
+    if (openMarker !== undefined && source.indexOf('```', openMarker + 3) === -1) {
+        const openBlock = source.slice(openMarker);
+        if (parseCharChangesFromText(openBlock)?.length && !hasOpaqueCharacterChangeSource(openBlock)) source = source.slice(0, openMarker);
+        else preservedUnknown = true;
+    }
+    return preservedUnknown ? source : source.trim();
+}
+
+export function insertCharChangesBeforeOpenTail(text, block) {
+    const source = String(text || '');
+    if (!block) return source;
+    const markers = [...source.matchAll(/```character-(?:changes|edits?)(?![\w-])/g)];
+    const marker = markers.at(-1);
+    if (marker && source.indexOf('```', marker.index + 3) === -1) {
+        const before = source.slice(0, marker.index).trimEnd();
+        const tail = source.slice(marker.index);
+        return `${before}${before ? '\n\n' : ''}${block}\n\n${tail}`;
+    }
+    return `${source}${source ? '\n\n' : ''}${block}`;
 }
 
 export function parseCharCreationFromText(text) {
-    let raw = null;
-    const strict = text.match(/```character-create\s*([\s\S]*?)```/);
-    if (strict) {
-        raw = strict[1].trim();
-    } else {
-        const open = text.match(/```character-create\s*([\s\S]*?)(?=```|$)/);
-        if (open) raw = open[1].trim();
-    }
+    const extracted = _extractFencedBlock(text, _CREATE_BLOCK_NAMES);
+    if (extracted === null) return null;
+    const raw = extracted.trim();
     if (!raw) return null;
+    const fixTags = (data) => {
+        if (data.tags) data.tags = _sanitizeProposedTags(Array.isArray(data.tags) ? JSON.stringify(data.tags) : String(data.tags));
+        return data;
+    };
     try {
         const data = JSON.parse(raw);
         if (typeof data !== 'object' || Array.isArray(data)) return null;
-        if (data.tags) {
-            data.tags = _sanitizeProposedTags(Array.isArray(data.tags) ? JSON.stringify(data.tags) : String(data.tags));
-        }
-        return data;
+        return fixTags(data);
     } catch (_) {}
     try {
         const data = JSON.parse(_repairJSON(raw));
         if (typeof data !== 'object' || Array.isArray(data)) return null;
-        if (data.tags) {
-            data.tags = _sanitizeProposedTags(Array.isArray(data.tags) ? JSON.stringify(data.tags) : String(data.tags));
-        }
-        return data;
+        return fixTags(data);
     } catch (_) { return null; }
 }
 
-export function stripCharCreationBlock(text) {
-    return text
-        .replace(/```character-create[\s\S]*?```/g, '')
-        .replace(/```character-create[\s\S]*/g, '')
-        .trim();
+export function getCharCreationBlockRange(text) {
+    return _findFencedBlock(text, _CREATE_BLOCK_NAMES);
 }
 
-export function getCharFieldValue(char, fieldId) {
-    if (fieldId === 'user_persona') return getUserPersona();
+export function stripCharCreationBlockByRange(text, expectedRaw) {
+    const block = getCharCreationBlockRange(text);
+    if (!block || block.raw !== expectedRaw) return text;
+    return `${String(text).slice(0, block.start)}${String(text).slice(block.end)}`.trim();
+}
+
+export function stripCharCreationBlock(text) {
+    return _stripFencedBlock(text, _CREATE_BLOCK_NAMES);
+}
+
+export function getCharFieldValue(char, fieldId, { personaId = null } = {}) {
+    if (fieldId === 'user_persona') {
+        if (typeof personaId === 'string' && personaId) {
+            const settings = window.power_user || SillyTavern.getContext().powerUserSettings || {};
+            const descriptor = settings.persona_descriptions?.[personaId];
+            return typeof descriptor === 'string' ? descriptor : descriptor?.description || '';
+        }
+        return getUserPersona();
+    }
     if (fieldId === 'tags') return getTagsForCharacter(char).join(', ');
-    
+
     if (fieldId.startsWith('evolutia_char:')) {
         const aeName = fieldId.split('evolutia_char:')[1];
         const fields = _getAspectEvolutiaCharFields();
@@ -446,30 +841,155 @@ export function getCharFieldValue(char, fieldId) {
         const f = fields?.find(x => String(x.name).trim().toLowerCase() === String(aeName).trim().toLowerCase());
         return f ? f.content : '';
     }
-    
+
     if (fieldId === 'name') return char.name || '';
     const d = char.data || {};
     if (fieldId === 'authors_note') return getAuthorsNote();
     if (fieldId === 'alternate_greetings') return d.alternate_greetings || [];
     if (fieldId === 'system_prompt') return d.system_prompt || char.system_prompt || '';
     if (fieldId === 'post_history_instructions') return d.post_history_instructions || char.post_history_instructions || '';
+    if (fieldId === 'creator_notes') return d.creator_notes || char.creator_notes || char.creatorcomment || '';
     return d[fieldId] || char[fieldId] || '';
 }
 
-export async function saveCharacterField(char, fieldId, newValue) {
+export function resolveCharacterByAvatar(ctx, avatar) {
+    if (typeof avatar !== 'string' || !avatar) return null;
+    const matches = (ctx?.characters || []).filter(char => char?.avatar === avatar);
+    return matches.length === 1 ? matches[0] : null;
+}
+
+/** Capture only fields whose target identity and write API are stable enough for exact undo. */
+export function captureCharacterUndoPlan(char, change) {
+    const regularFields = new Set(['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions']);
+    if (!char?.avatar || !change?.field || (!regularFields.has(change.field) && change.field !== 'alternate_greetings')) {
+        return { reversible: false, reason: 'This character field does not have a conflict-checked undo adapter.' };
+    }
+    const before = structuredClone(getCharFieldValue(char, change.field));
+    let after;
+    if (change.field === 'alternate_greetings') {
+        after = [...(Array.isArray(before) ? before : [])];
+        if (change.action === 'append') after.push(change.value || '');
+        else {
+            const index = (change.index || 1) - 1;
+            if (index < 0 || index >= after.length) return { reversible: false, reason: 'The alternate greeting target could not be captured exactly.' };
+            const current = String(after[index] || '');
+            if (change.action === 'overwrite') after[index] = change.value || '';
+            else if (change.action === 'prepend') after[index] = (change.value || '') + (current ? '\n\n' + current : '');
+            else if (change.action === 'append_text') after[index] = (current ? current + '\n\n' : '') + (change.value || '');
+            else if (change.action === 'replace') {
+                let next = current;
+                for (const patch of (change.patches || [])) {
+                    const result = applySearchReplaceToField(next, patch.search || '', patch.replace || '');
+                    if (!result.matched) return { reversible: false, reason: 'An alternate greeting anchor was not uniquely matched.' };
+                    next = result.result;
+                }
+                after[index] = next;
+            } else return { reversible: false, reason: 'This alternate greeting action cannot be safely reversed.' };
+        }
+    } else {
+        const current = String(before ?? '');
+        if (change.action === 'overwrite') after = change.value || '';
+        else if (change.action === 'prepend') after = (change.value || '') + (current ? '\n\n' + current : '');
+        else if (change.action === 'append_text') after = (current ? current + '\n\n' : '') + (change.value || '');
+        else if (change.action === 'replace') {
+            after = current;
+            for (const patch of (change.patches || [])) {
+                const result = applySearchReplaceToField(after, patch.search || '', patch.replace || '');
+                if (!result.matched) return { reversible: false, reason: 'A character field anchor was not uniquely matched.' };
+                after = result.result;
+            }
+        } else return { reversible: false, reason: 'This character action cannot be safely reversed.' };
+    }
+    return { reversible: true, undoData: { avatar: char.avatar, field: change.field, before, after } };
+}
+
+/** Is this character the one currently selected in SillyTavern? */
+function _isSelectedCharacter(ctx, char) {
+    const cur = ctx.characters?.[ctx.characterId];
+    return !!(cur && char && cur.avatar === char.avatar);
+}
+
+function _isOpenInEditor(ctx, char) {
+    try {
+        if (ctx.menuType === 'create') return false;
+        if (document.querySelector('#form_create[actiontype="createcharacter"]')) return false;
+    } catch (_) {}
+    return _isSelectedCharacter(ctx, char);
+}
+
+/** Emits CHARACTER_EDITED once, with the id looked up by avatar. */
+function _emitCharacterEdited(ctx, char) {
+    const es = ctx.eventSource || window.eventSource;
+    const et = ctx.event_types || window.event_types;
+    if (!es || !et?.CHARACTER_EDITED) return;
+    let id = (ctx.characters || []).findIndex(c => c && c.avatar === char.avatar);
+    if (id < 0) id = ctx.characterId;
+    es.emit(et.CHARACTER_EDITED, { detail: { id, character: char } });
+}
+
+const _characterWrites = new Map();
+export function serializeCharacterWrite(avatar, work) {
+    if (typeof avatar !== 'string' || !avatar) return Promise.reject(new Error('Character avatar is unavailable.'));
+    const result = (_characterWrites.get(avatar) || Promise.resolve()).catch(() => {}).then(work);
+    _characterWrites.set(avatar, result);
+    result.finally(() => { if (_characterWrites.get(avatar) === result) _characterWrites.delete(avatar); }).catch(() => {});
+    return result;
+}
+
+export function saveCharacterField(char, fieldId, newValue, { journaled = false, expectedValue = getCharFieldValue(char, fieldId), isCurrent = () => true, personaId = null } = {}) {
+    if (fieldId === 'user_persona' && !journaled && (typeof personaId !== 'string' || !personaId.trim())) return Promise.reject(new Error('The selected persona ID is unavailable.'));
+    if (fieldId === 'name') {
+        newValue = typeof newValue === 'string' ? newValue.trim() : '';
+        if (!newValue) return Promise.reject(new Error('Character name cannot be empty.'));
+    }
+    const expected = JSON.stringify(expectedValue), value = structuredClone(newValue);
+    const noteContext = fieldId === 'authors_note' ? SillyTavern.getContext() : null;
+    const noteMetadata = noteContext?.chatMetadata;
+    const noteChat = noteContext?.chat;
+    const lock = noteContext ? 'authors-note' : char?.avatar || (fieldId === 'user_persona' ? (personaId || 'unsupported-persona') : fieldId.startsWith('evolutia_user:') ? 'unsupported-persona' : '');
+    return serializeCharacterWrite(lock, async () => {
+        if (noteContext) {
+            const context = SillyTavern.getContext();
+            if (context.chatMetadata !== noteMetadata || context.chat !== noteChat || JSON.stringify(getAuthorsNote()) !== expected) throw new Error("Author's Note changed while waiting for its write lock.");
+        }
+        if (!isCurrent() || (char?.avatar && (resolveCharacterByAvatar(SillyTavern.getContext(), char.avatar) !== char || JSON.stringify(getCharFieldValue(char, fieldId)) !== expected))) throw new Error('Character target changed while waiting for its write lock.');
+        if (journaled && !['description','personality','scenario','first_mes','mes_example','creator_notes','system_prompt','post_history_instructions','alternate_greetings'].includes(fieldId)) { const error = new Error('Journal writes are unavailable for this field: its target cannot be restored safely. No character data was changed.'); error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error; }
+        return _saveCharacterField(char, fieldId, value, { personaId });
+    });
+}
+
+async function _saveCharacterField(char, fieldId, newValue, { personaId = null } = {}) {
     const ctx = SillyTavern.getContext();
-    
+    const beforeValue = structuredClone(getCharFieldValue(char, fieldId));
+    if (fieldId === 'user_persona') {
+        if (typeof personaId !== 'string' || !personaId.trim()) throw new Error('The selected persona ID is unavailable.');
+        const settings = window.power_user || ctx.powerUserSettings;
+        if (!settings) throw new Error('Persona settings are unavailable.');
+        if (!settings.persona_descriptions) settings.persona_descriptions = {};
+        const existing = settings.persona_descriptions[personaId];
+        settings.persona_descriptions[personaId] = { ...(existing && typeof existing === 'object' ? existing : {}), description: newValue };
+        const selected = typeof document !== 'undefined' ? document.querySelector('#user_avatar_block .avatar-container.selected, #persona_container .avatar-container.selected, .persona_selected') : null;
+        const selectedId = selected?.getAttribute?.('data-avatar-id') || selected?.dataset?.avatarId;
+        const isActive = selectedId === personaId;
+        if (isActive) settings.persona_description = newValue;
+        if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+        else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
+        if (isActive && ctx.eventSource?.emit && ctx.eventTypes?.PERSONA_UPDATED != null) await ctx.eventSource.emit(ctx.eventTypes.PERSONA_UPDATED, personaId);
+        return;
+    }
+    if (fieldId.startsWith('evolutia_user:')) throw new Error('Persona aspect writes are unavailable in the manual editor.');
+
     if (fieldId.startsWith('evolutia_char:')) {
         const aeName = fieldId.split('evolutia_char:')[1];
         const AE_KEY = 'st-description-swap-fields';
         if (!char.data.extensions) char.data.extensions = {};
-        const state = char.data.extensions[AE_KEY];
+        const state = structuredClone(char.data.extensions[AE_KEY]);
         if (!state) throw new Error('Evolutia state missing');
         const activeId = state.activeAlterEgoId || 'base';
         const alterEgos = Array.isArray(state.alterEgos) ? state.alterEgos : [];
         const activeEgo = alterEgos.find(a => a.id === activeId) || alterEgos[0];
         const fields = Array.isArray(activeEgo?.fields) ? activeEgo.fields : (Array.isArray(state.fields) ? state.fields : []);
-        
+
         const f = fields.find(x => {
             const rawName = String(x.name || '').trim().toLowerCase();
             const rawId = String(x.id || '').trim().toLowerCase();
@@ -477,9 +997,9 @@ export async function saveCharacterField(char, fieldId, newValue) {
             return rawName === searchTarget || rawId === searchTarget;
         });
         if (!f) throw new Error(`Aspect field "${aeName}" not found`);
-        
+
         f.content = newValue;
-        
+
         const payload = {
             name: char.name,
             avatar: char.avatar,
@@ -489,265 +1009,171 @@ export async function saveCharacterField(char, fieldId, newValue) {
                 }
             }
         };
-        
+
         const res = await fetch('/api/characters/merge-attributes', {
             method: 'POST',
             headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
-        
+
         if (!res.ok) {
             const errText = await res.text().catch(() => res.statusText);
             throw new Error(`HTTP ${res.status}: ${errText}`);
         }
-        
-        const es = ctx.eventSource || window.eventSource;
-        const et = ctx.event_types || window.event_types;
-        if (es && et?.CHARACTER_EDITED) {
-            es.emit(et.CHARACTER_EDITED, { detail: { id: ctx.characterId, character: char } });
-            es.emit(et.CHARACTER_EDITED, { id: ctx.characterId, character: char });
-        }
-        return;
-    }
 
-    if (fieldId.startsWith('evolutia_user:')) {
-        const aeName = fieldId.split('evolutia_user:')[1];
-        const pu = window.power_user || ctx.powerUserSettings || {};
-        let personaId = window.user_avatar || ctx.user_avatar || ctx.userAvatar || ctx.personaId || ctx.activePersonaId || ctx.active_persona_id;
-        if (!personaId && typeof document !== 'undefined') {
-            const selected = document.querySelector('#user_avatar_block .avatar-container.selected, #persona_container .avatar-container.selected, .persona_selected');
-            if (selected) personaId = selected.getAttribute('data-avatar-id') || selected.dataset?.avatarId;
-        }
-        if (typeof personaId === 'object' && personaId !== null) personaId = personaId.avatarId || personaId.avatar_id || personaId.user_avatar || personaId.userAvatar || personaId.id;
-        
-        const AE_KEY = 'st-description-swap-fields';
-        const personaState = pu[AE_KEY]?.personaDynamicFields?.[personaId];
-        if (!personaState) throw new Error('Evolutia persona state missing');
-        const activeId = personaState.activeAlterEgoId || 'base';
-        const alterEgos = Array.isArray(personaState.alterEgos) ? personaState.alterEgos : [];
-        const activeEgo = alterEgos.find(a => a.id === activeId) || alterEgos[0];
-        const fields = Array.isArray(activeEgo?.fields) ? activeEgo.fields : (Array.isArray(personaState.fields) ? personaState.fields : []);
-        
-        const f = fields.find(x => {
-            const rawName = String(x.name || '').trim().toLowerCase();
-            const rawId = String(x.id || '').trim().toLowerCase();
-            const searchTarget = String(aeName).trim().toLowerCase();
-            return rawName === searchTarget || rawId === searchTarget;
-        });
-        if (!f) throw new Error(`Aspect persona field "${aeName}" not found`);
-        
-        f.content = newValue;
-        
-        if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
-        else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
-        return;
-    }
-
-    if (fieldId === 'name') {
-        const trimmedName = (newValue || '').trim();
-        if (!trimmedName) throw new Error('Character name cannot be empty');
-        
-        if (typeof ctx.executeSlashCommandsWithOptions === 'function') {
-            const safeName = trimmedName.replace(/"/g, '\\"');
-            await ctx.executeSlashCommandsWithOptions(`/rename-char silent=true chats=true "${safeName}"`);
-            return;
-        }
-
-        const renameRes = await fetch('/api/characters/rename', {
-            method: 'POST',
-            headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ avatar_url: char.avatar, new_name: trimmedName }),
-        });
-        if (!renameRes.ok) {
-            const errText = await renameRes.text().catch(() => renameRes.statusText);
-            throw new Error(`Rename failed: HTTP ${renameRes.status}: ${errText}`);
-        }
-        char.name = trimmedName;
-        if (char.data) char.data.name = trimmedName;
-        if (typeof ctx.getCharacters === 'function') await ctx.getCharacters().catch(() => {});
-        else if (typeof window.getCharacters === 'function') await window.getCharacters().catch(() => {});
-        const es = ctx.eventSource || window.eventSource;
-        const et = ctx.event_types || window.event_types;
-        if (es && et?.CHARACTER_EDITED) {
-            es.emit(et.CHARACTER_EDITED, { detail: { id: ctx.characterId, character: char } });
-            es.emit(et.CHARACTER_EDITED, { id: ctx.characterId, character: char });
-        }
-        if (typeof window.PrintCharacterList === 'function') window.PrintCharacterList();
-        return;
-    }
-    
-    if (fieldId === 'user_persona') {
-        const pu = window.power_user || ctx.powerUserSettings || {};
-        
-        let avatar = window.user_avatar || ctx.user_avatar || ctx.userAvatar || ctx.personaId || ctx.activePersonaId || ctx.active_persona_id;
-        if (!avatar && typeof document !== 'undefined') {
-            const selected = document.querySelector('#user_avatar_block .avatar-container.selected, #persona_container .avatar-container.selected, .persona_selected');
-            if (selected) avatar = selected.getAttribute('data-avatar-id') || selected.dataset?.avatarId;
-        }
-        if (typeof avatar === 'object' && avatar !== null) {
-            avatar = avatar.avatarId || avatar.avatar_id || avatar.user_avatar || avatar.userAvatar || avatar.id;
-        }
-
-        if (avatar) {
-            try {
-                const res = await fetch('/api/characters/merge-attributes', {
-                    method: 'POST',
-                    headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ avatar: avatar, data: { description: newValue }, is_persona: true })
-                });
-            } catch(e) { console.warn("Failed to merge persona API:", e); }
-            
-            if (pu.persona_descriptions && typeof pu.persona_descriptions === 'object') {
-                if (typeof pu.persona_descriptions[avatar] === 'object') {
-                    pu.persona_descriptions[avatar].description = newValue;
-                } else {
-                    pu.persona_descriptions[avatar] = newValue;
-                }
-            }
-        } else {
-            pu.persona_description = newValue;
-        }
-        
-        if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
-        else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
-        
-        ['persona_description', 'user_persona_edit', 'user_persona_textarea', 'persona_description_textarea'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) { el.value = newValue; el.dispatchEvent(new Event('input', {bubbles:true})); }
-        });
+        char.data.extensions[AE_KEY] = state;
+        _emitCharacterEdited(SillyTavern.getContext(), char);
         return;
     }
 
     if (fieldId === 'authors_note') {
-        ctx.chatMetadata = ctx.chatMetadata || {};
+        // Manual edits use the host's native metadata save.
+        ctx.chatMetadata ||= {};
         ctx.chatMetadata.note_prompt = newValue;
         if (typeof ctx.saveMetadata === 'function') ctx.saveMetadata();
         else saveSettings();
-        
-        ['note_prompt', 'note_textarea', 'chat_anote_textarea', 'anote_textarea', 'extension_floating_prompt'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) { el.value = newValue; el.dispatchEvent(new Event('input', {bubbles:true})); }
-        });
+
+        for (const id of ['note_prompt', 'note_textarea', 'chat_anote_textarea', 'anote_textarea', 'extension_floating_prompt']) {
+            const element = document.getElementById(id);
+            if (!element) continue;
+            element.value = newValue;
+            element.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         return;
     }
 
     if (fieldId === 'tags') {
-        const newTagsNames = typeof newValue === 'string' 
-            ? newValue.split(',').map(t => t.trim()).filter(Boolean) 
+        const newTagsNames = typeof newValue === 'string'
+            ? newValue.split(',').map(t => t.trim()).filter(Boolean)
             : (Array.isArray(newValue) ? newValue : []);
-        
         const avatar = char.avatar;
-        
-        if (ctx.tagMap && ctx.tags) {
-            const currentTagIds = ctx.tagMap[avatar] || [];
-            const toUnlink = currentTagIds.filter(id => {
-                const tagObj = ctx.tags.find(t => t.id === id);
-                if (!tagObj) return false;
-                return !newTagsNames.some(n => n.toLowerCase() === tagObj.name.toLowerCase());
-            });
-
-            if (toUnlink.length > 0) {
-                ctx.tagMap[avatar] = currentTagIds.filter(id => !toUnlink.includes(id));
-                if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
-                else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
-            }
-        }
-        
-        if (!char.data) char.data = {};
-        char.data.tags = newTagsNames;
-        char.tags = newTagsNames;
-        
         const payload = {
             avatar_url: avatar,
             ch_name: char.name || 'Unknown',
             field: 'tags',
             value: newTagsNames
         };
-        
-        try {
-            const res = await fetch('/api/characters/edit-attribute', {
-                method: 'POST',
-                headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+
+        const res = await fetch('/api/characters/edit-attribute', {
+            method: 'POST',
+            headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(`Tags save failed: HTTP ${res.status}`);
+
+        if (ctx.tagMap && ctx.tags) {
+            const currentTagIds = ctx.tagMap[avatar] || [];
+            const toUnlink = currentTagIds.filter(id => {
+                const tagObj = ctx.tags.find(t => t.id === id);
+                return tagObj && !newTagsNames.some(n => n.toLowerCase() === tagObj.name.toLowerCase());
             });
-            if (!res.ok) console.warn("[ST-Copilot] Tags edit-attribute failed:", res.status);
-        } catch (e) { console.warn("[ST-Copilot] Failed to edit tags API:", e); }
+            if (toUnlink.length > 0) {
+                ctx.tagMap[avatar] = currentTagIds.filter(id => !toUnlink.includes(id));
+                if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+                else if (typeof window.saveSettingsDebounced === 'function') window.saveSettingsDebounced();
+            }
+        }
+        if (!char.data) char.data = {};
+        char.data.tags = newTagsNames;
+        char.tags = newTagsNames;
 
         if (typeof ctx.importTags === 'function') {
             try {
-                await ctx.importTags(char, { importSetting: 3 }); 
+                await ctx.importTags(char, { importSetting: 3 });
             } catch(e) { console.warn("[ST-Copilot] Failed to import tags via core context:", e); }
         }
 
-        const es = ctx.eventSource || window.eventSource;
-        const et = ctx.event_types || window.event_types;
-        if (es && et?.CHARACTER_EDITED) {
-            es.emit(et.CHARACTER_EDITED, { detail: { id: ctx.characterId, character: char } });
-            es.emit(et.CHARACTER_EDITED, { id: ctx.characterId, character: char });
-        }
+        _emitCharacterEdited(ctx, char);
         return;
     }
-    
+
     if (!char.data) char.data = {};
-    
-    const payload = { 
-        avatar_url: char.avatar, 
+
+    const payload = {
+        avatar_url: char.avatar,
         ch_name: char.name || 'Unknown',
         field: fieldId,
-        value: newValue 
+        value: newValue
     };
 
-    if (fieldId === 'alternate_greetings') {
-        char.data.alternate_greetings = newValue;
-    } else {
-        char.data[fieldId] = newValue;
-        char[fieldId] = newValue;
-    }
-    
     const res = await fetch('/api/characters/edit-attribute', {
         method: 'POST',
         headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    const domMap = {
-        description: 'description_textarea',
-        personality: 'personality_textarea',
-        scenario: 'scenario_pole',
-        first_mes: 'firstmessage_textarea',
-        mes_example: 'mes_example_textarea',
-        system_prompt: 'system_prompt_textarea',
-        post_history_instructions: 'post_history_instructions_textarea',
-    };
-
-    if (domMap[fieldId]) {
-        const el = document.getElementById(domMap[fieldId]);
-        if (el) {
-            el.value = newValue;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-    } else if (fieldId === 'alternate_greetings') {
-        if (typeof window.printAlternateGreetings === 'function') {
-            window.printAlternateGreetings();
+    if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (res.status === 400 && /invalid field/i.test(errText)) {
+            // Field missing from an older card (e.g. system_prompt): merge it in instead.
+            const res2 = await fetch('/api/characters/merge-attributes', {
+                method: 'POST',
+                headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
+                body: JSON.stringify({ avatar: char.avatar, data: { [fieldId]: newValue } }),
+            });
+            if (!res2.ok) {
+                const err2 = await res2.text().catch(() => res2.statusText);
+                throw new Error(`HTTP ${res2.status}: ${err2 || errText}`);
+            }
+        } else {
+            throw new Error(`HTTP ${res.status}${errText ? ': ' + errText : ''}`);
         }
     }
 
-    const es = ctx.eventSource || window.eventSource;
-    const et = ctx.event_types || window.event_types;
-    if (es && et?.CHARACTER_EDITED) {
-        es.emit(et.CHARACTER_EDITED, { detail: { id: ctx.characterId, character: char } });
-        es.emit(et.CHARACTER_EDITED, { id: ctx.characterId, character: char });
+    const reported = await res.clone?.().json().catch(() => null);
+    if (reported?.ok === false || reported?.writeResult === false) { const error = new Error('Character save was rejected by SillyTavern (HTTP 200).'); error.code = 'CHARACTER_SAVE_REJECTED'; throw error; }
+
+    const liveTarget = resolveCharacterByAvatar(SillyTavern.getContext(), char.avatar);
+    if (liveTarget !== char || JSON.stringify(getCharFieldValue(char, fieldId)) !== JSON.stringify(beforeValue)) {
+        throw new Error('Character save was acknowledged after its local target changed. Outcome uncertain; inspect the character before retrying.');
     }
+    if (fieldId === 'alternate_greetings') char.data.alternate_greetings = newValue;
+    else {
+        char.data[fieldId] = newValue;
+        char[fieldId] = newValue;
+        if (fieldId === 'creator_notes') char.creatorcomment = newValue;
+    }
+
+    // ST's editor form + its autosave only belong to the character open in the editor.
+    const liveCtx = SillyTavern.getContext();
+    if (_isOpenInEditor(liveCtx, char)) {
+        const domMap = {
+            description: 'description_textarea',
+            personality: 'personality_textarea',
+            scenario: 'scenario_pole',
+            first_mes: 'firstmessage_textarea',
+            mes_example: 'mes_example_textarea',
+            creator_notes: 'creator_notes_textarea',
+            system_prompt: 'system_prompt_textarea',
+            post_history_instructions: 'post_history_instructions_textarea',
+        };
+
+        if (domMap[fieldId]) {
+            const el = document.getElementById(domMap[fieldId]);
+            if (el && _isOpenInEditor(SillyTavern.getContext(), char) && (el.value === beforeValue || el.value === newValue)) {
+                // The HTTP write is already acknowledged. Do not start a second live-editor autosave.
+                el.value = newValue;
+            }
+        } else if (fieldId === 'alternate_greetings') {
+            const greetings = Array.isArray(newValue) ? newValue : [];
+            const blocks = document.querySelectorAll('dialog[open] .alternate_greeting');
+            blocks.forEach(block => {
+                const idx = Number(block.dataset.index), el = block.querySelector('.alternate_greeting_text');
+                if (_isOpenInEditor(SillyTavern.getContext(), char) && el && el.value === beforeValue?.[idx] && greetings[idx] !== undefined) el.value = greetings[idx];
+            });
+        }
+    }
+
+    _emitCharacterEdited(ctx, char);
 }
 
-export async function createCharacterAPI(data) {
+export async function createCharacterAPI(data, { journaled = true } = {}) {
+    if (journaled) { const error = new Error('Character creation is unavailable: SillyTavern may return HTTP 200 without a durably created PNG. No character was created.'); error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error; }
     const ctx = SillyTavern.getContext();
-    
+
     _dbgAdd('CHAR_CREATE_START', { data });
 
-    const tagsString = Array.isArray(data.tags) 
-        ? data.tags.join(', ') 
+    const tagsString = Array.isArray(data.tags)
+        ? data.tags.join(', ')
         : (typeof data.tags === 'string' ? data.tags : '');
 
     const formData = new FormData();
@@ -761,7 +1187,7 @@ export async function createCharacterAPI(data) {
 
     const headers = ctx.getRequestHeaders();
     delete headers['Content-Type'];
-    
+
     let res;
     try {
         res = await fetch('/api/characters/create', {
@@ -800,7 +1226,7 @@ export async function createCharacterAPI(data) {
     }
 
     const chars = ctx.characters || window.characters || [];
-    
+
     const foundChar = chars.find(c => c.avatar === newAvatar);
     if (foundChar) {
         _dbgAdd('CHAR_CREATE_CACHE_FOUND', { name: foundChar.name, tags: foundChar.tags });
@@ -819,6 +1245,7 @@ export async function createCharacterAPI(data) {
     } else {
         console.error(`[ST-Copilot-Debug] Character "${newAvatar}" is missing from ST cache!`);
         _dbgAdd('CHAR_CREATE_CACHE_MISSING', { avatar: newAvatar });
+        throw new Error('Character creation outcome is uncertain: the created character is absent after refresh.');
     }
 
     try {

@@ -31,7 +31,7 @@ export function _getAspectEvolutiaPersonaFields() {
         const AE_KEY = 'st-description-swap-fields';
         const personaState = pu[AE_KEY]?.personaDynamicFields?.[personaId];
         if (!personaState || !personaState.swapEnabled) return null;
-        
+
         const activeId = personaState.activeAlterEgoId || 'base';
         const alterEgos = Array.isArray(personaState.alterEgos) ? personaState.alterEgos : [];
         const activeEgo = alterEgos.find(a => a.id === activeId) || alterEgos[0];

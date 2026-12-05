@@ -1,20 +1,28 @@
-import { I, EXT_DISPLAY, THEME_PRESETS, WIN_ID } from '../constants.js';
+import { icon } from './ui-icons.js';
+import { openTextDiffModal } from '../utils/util-diff.js';
+import { branchFromMessage } from '../features/feature-session-organizer.js';
+import { copilotContextPin, pinCopilotMessage, toggleRoleplayPin, roleplayContextPin, syncPinButton, removeCopilotMessagePin } from '../features/feature-context-pins.js';
+import { journalText, journalObjectId } from '../features/feature-local-journal.js';
+import { recordChangeProposalEvent, persistLocalJournalNow, genId } from '../session.js';
+import { readNativePromptProfile } from '../features/feature-native-prompts.js';
+import { captureNativePromptRequest, bindNativePromptReply, stripNativePromptBlocks, renderNativePromptCards, undoNativePrompt } from '../features/feature-prompt-cards.js';
+import { I, EXT_DISPLAY, THEME_PRESETS, WIN_ID, DEFAULT_SYSTEM_PROMPT } from '../constants.js';
 import { state } from '../state.js';
-import { getSettings, saveSettings, getCurrentSession, saveSessionsToMetadata, addMessage, deleteMsg, truncateAfter, truncateFrom, expandMacros, getEffectiveSettings, getBindingKey, initChatBucket, isMessageStarred, toggleStarMessage } from '../session.js';
+import { getSettings, saveSettings, getCurrentSession, saveSessionsToMetadata, addMessage, deleteMsg, truncateAfter, truncateFrom, expandMacros, getEffectiveSettings, getBindingKey, initChatBucket, isMessageStarred, toggleStarMessage, isBucketForCurrentChat, getSessionActivationToken, getChangeJournal, prepareChangeProposalEvent, transitionChangeProposalEvent, rejectPromptProposalFromJournal, isPromptProposalWriteInProgress, releaseChangeProposalOperation, beginChangeProposalUndo, finishChangeProposalUndo, isChangeProposalOperationLive, isChangeProposalOperationClaimed, captureChangeTargetGuard, getAcknowledgedChangeJournal, getAcknowledgedPromptProposalEvents, isValidCharacterUndoData, isValidNativePromptUndoData, isValidPromptUndoEvent } from '../session.js';
 import { _dbgAdd } from '../utils/util-debug.js';
 import { escHtml, autoResize, showCustomDialog, copyText } from '../utils/util-dom.js';
 import { getCharInfo } from '../utils/util-st.js';
 import { applyRegexIfEnabled } from '../integrations/integ-regex.js';
 
 import { parseLBChangesFromText, stripLBChangesBlock } from '../features/feature-lorebook-engine.js';
-import { renderProposalCard, appendLBHistoryEl } from '../features/feature-lorebook-ui.js';
+import { renderProposalCard, appendLBHistoryEl, undoLorebookProposal, inspectLorebookProposal, readLorebookJournalValue } from '../features/feature-lorebook-ui.js';
 import { parseCharChangesFromText, stripCharChangesBlock, parseCharCreationFromText, stripCharCreationBlock } from '../features/feature-character-engine.js';
-import { renderCharProposalCard, renderCharCreationCard } from '../features/feature-character-ui.js';
-import { normalizeCharNamesInBlock, applySearchReplaceToField } from '../utils/util-text.js';
-import { parseChatChangesFromText, stripChatChangesBlock } from '../features/feature-chatedit-engine.js';
+import { renderCharProposalCard, renderCharCreationCard, undoCharacterProposal, inspectCharacterProposal, readCharacterJournalValue } from '../features/feature-character-ui.js';
+import { applySearchReplaceToField } from '../utils/util-text.js';
+import { parseChatChangesFromText, stripChatChangesBlock, readChatJournalValue, previewChatUndo, inspectChatProposal, undoChatProposal } from '../features/feature-chatedit-engine.js';
 import { renderChatProposalCard } from '../features/feature-chatedit-ui.js';
-import { stripMemoryBlock } from '../features/feature-memory.js';
-import { parseToolCallsFromText } from '../features/feature-tools-engine.js';
+import { processMemoryUpdates, stripMemoryBlock, renderProposedMemoryChanges, parseMemoryBlockFromText } from '../features/feature-memory.js';
+import { parseToolCallsFromText, getEnabledTools, isReadmeDerived } from '../features/feature-tools-engine.js';
 import { postProcessToolCalls } from '../features/feature-tools-ui.js';
 import { recordStat, SM } from '../features/feature-stats.js';
 import { _processAttachmentsBeforeSend, _mergeContent, _renderAttachmentPreviews, _openImageLightbox, _openTextLightbox } from '../features/feature-attachments.js';
@@ -32,17 +40,30 @@ import('../features/feature-character-ui.js').then(m => featCharUiMod = m);
 
 // ─── Text Render and Markdown ────────────────────────────────────────────────
 
+// Safety net: entries are normally deleted when postProcessHTMLBlocks consumes them.
+const HTML_BLOCK_REGISTRY_CAP = 200;
+function _pruneHtmlBlockRegistry() {
+    const reg = state.htmlBlockRegistry;
+    if (reg.size <= HTML_BLOCK_REGISTRY_CAP) return;
+    for (const key of reg.keys()) {          // Map keeps insertion order: oldest first
+        reg.delete(key);
+        if (reg.size <= HTML_BLOCK_REGISTRY_CAP) break;
+    }
+}
+
 export function renderMarkdown(text) {
     const codeBlocks = [];
-    let out = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    let out = text.replace(/```([\w+#.-]*)[\t ]*\r?\n([\s\S]*?)```|```([\s\S]*?)```/g, (_, lang = '', fencedCode, compactCode) => {
+        const code = fencedCode ?? compactCode;
         if (lang && lang.toLowerCase() === 'html') {
             const id = `scp-hb-${state.htmlBlockCounter++}`;
             state.htmlBlockRegistry.set(id, code.trim());
+            _pruneHtmlBlockRegistry();
             return `\x00H${id}\x00`;
         }
         const i = codeBlocks.length;
-        const escaped = code.trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        codeBlocks.push(`<pre class="scp-code-block${lang ? ` lang-${lang}` : ''}"><code>${escaped}</code></pre>`);
+        const escaped = code.replace(/\r?\n$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        codeBlocks.push(`<div class="scp-code-snippet"><div class="scp-code-toolbar"><span>${lang || 'text'}</span><button type="button" class="scp-code-copy" aria-label="Copy code" title="Copy code"><i class="fa-regular fa-copy" aria-hidden="true"></i><span>Copy</span></button></div><pre class="scp-code-block${lang ? ` lang-${lang}` : ''}"><code>${escaped}</code></pre></div>`);
         return `\x00B${i}\x00`;
     });
 
@@ -89,14 +110,14 @@ export function renderMarkdown(text) {
             const indent = ulI >= 0 ? ulI : olI;
             const type = ulI >= 0 ? 'ul' : 'ol';
             const cls = `scp-list${type === 'ol' ? ' scp-list-ol' : ''}`;
-            
+
             let content = type === 'ul'
                 ? line.replace(/^\s*[*\-+]\s+/, '')
                 : line.replace(/^\s*\d+\.\s+/, '');
-            
+
             content = applyInline(content);
             closeUntil(indent, type);
-            
+
             if (stack.length && stack[stack.length - 1].indent === indent && stack[stack.length - 1].type === type) {
                 r += `</li><li>${content}`;
             } else {
@@ -273,7 +294,7 @@ export function createHTMLBlockEl(code) {
     codeBtn.textContent = 'Code';
     const copyBtn = document.createElement('button');
     copyBtn.className = 'scp-html-block-btn';
-    copyBtn.textContent = 'Copy';
+    copyBtn.innerHTML = '<i class="fa-regular fa-copy" aria-hidden="true"></i><span>Copy</span>';
     copyBtn.addEventListener('click', e => { e.stopPropagation(); copyText(code); });
     toolbar.append(label, previewBtn, codeBtn, copyBtn);
 
@@ -309,18 +330,137 @@ export function createHTMLBlockEl(code) {
     return wrap;
 }
 
-export function postProcessHTMLBlocks(el) {
+/** Code-only HTML block for streaming and README-derived text. */
+function createInertHTMLBlockEl(code) {
+    const wrap = document.createElement('div');
+    wrap.className = 'scp-html-block';
+    const toolbar = document.createElement('div');
+    toolbar.className = 'scp-html-block-toolbar';
+    const label = document.createElement('span');
+    label.className = 'scp-html-block-label';
+    label.textContent = 'HTML';
+    toolbar.appendChild(label);
+    const pre = document.createElement('pre');
+    pre.className = 'scp-code-block scp-html-block-code';
+    pre.textContent = code;
+    wrap.append(toolbar, pre);
+    return wrap;
+}
+
+export function postProcessHTMLBlocks(el, inertHTML = false) {
+    for (const button of el.querySelectorAll('.scp-code-copy')) {
+        if (button.dataset.bound) continue;
+        button.dataset.bound = '1';
+        button.addEventListener('click', async event => {
+            event.stopPropagation();
+            const code = button.closest('.scp-code-snippet')?.querySelector('pre code');
+            if (!code) return;
+            try {
+                if (!await copyText(code.textContent)) return;
+                button.querySelector('span').textContent = 'Copied';
+                button.querySelector('i').className = 'fa-solid fa-check';
+                setTimeout(() => {
+                    button.querySelector('span').textContent = 'Copy';
+                    button.querySelector('i').className = 'fa-regular fa-copy';
+                }, 1600);
+            } catch (_) { globalThis.toastr?.error('Could not copy code.'); }
+        });
+    }
     el.querySelectorAll('.scp-html-block-ph').forEach(ph => {
-        const code = state.htmlBlockRegistry.get(ph.dataset.hbid);
-        if (code !== undefined) ph.replaceWith(createHTMLBlockEl(code));
+        const id = ph.dataset.hbid;
+        const code = state.htmlBlockRegistry.get(id);
+        if (code !== undefined) {
+            ph.replaceWith(inertHTML ? createInertHTMLBlockEl(code) : createHTMLBlockEl(code));
+            state.htmlBlockRegistry.delete(id);
+        }
     });
+}
+
+// ─── Stream render scheduler ─────────────────────────────────────────────────
+// Streaming callbacks fire per chunk; rendering the whole message that often freezes the page.
+// Only the newest job survives and it runs at most once per animation frame.
+
+let _streamJob = null;
+let _streamRafId = null;
+let _streamOwner = null;
+const _raf = fn => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
+const _caf = id => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id));
+
+function _runStreamJob() {
+    const job = _streamJob;
+    _streamJob = null;
+    _streamOwner = null;
+    if (!job) return;
+    try { job(); }
+    catch (e) {
+        console.error(`[${EXT_DISPLAY}] stream render failed:`, e);
+        _dbgAdd('STREAM_RENDER_ERROR', { error: e?.message || String(e), stack: String(e?.stack || '').slice(0, 600) });
+    }
+}
+
+export function scheduleStreamRender(job, owner = null) {
+    if (owner && state.generationOwner && state.generationOwner !== owner) return;
+    _streamJob = job;
+    _streamOwner = owner;
+    if (_streamRafId !== null) return;
+    _streamRafId = _raf(() => { _streamRafId = null; _runStreamJob(); });
+}
+
+/** Runs the queued job right now (if any). */
+export function flushStreamRender() {
+    if (_streamRafId !== null) { _caf(_streamRafId); _streamRafId = null; }
+    _runStreamJob();
+}
+
+/** Drops the queued job so a late frame cannot overwrite a final render. */
+export function cancelStreamRender(owner = null) {
+    if (owner && _streamOwner !== owner) return;
+    _streamJob = null;
+    _streamOwner = null;
+    if (_streamRafId !== null) { _caf(_streamRafId); _streamRafId = null; }
+}
+
+// ─── Live reasoning block ────────────────────────────────────────────────────
+
+export function reasoningSummaryText(ms, done) {
+    const secs = (typeof ms === 'number' && isFinite(ms)) ? (ms / 1000).toFixed(1) : null;
+    if (done) return secs ? `Thought for ${secs}s` : 'Reasoning';
+    return secs ? `Thinking for ${secs}s…` : 'Thinking…';
+}
+
+export function renderStreamingReasoning(msgEl, reasoningText, ms, done, readmeContext = false) {
+    const body = msgEl?.querySelector?.('.scp-msg-body');
+    if (!body) return null;
+    let block = body.querySelector('details.scp-reasoning-block');
+    if (!reasoningText && !block) return null;
+    if (!block) {
+        block = document.createElement('details');
+        block.className = 'scp-reasoning-block';
+        block.innerHTML = `<summary class="scp-reasoning-summary"></summary><div class="scp-reasoning-content"></div>`;
+        const contentEl = body.querySelector('.scp-msg-content');
+        if (contentEl) body.insertBefore(block, contentEl);
+        else body.insertBefore(block, body.firstChild);
+    }
+    block.style.display = '';
+    const summary = block.querySelector('.scp-reasoning-summary');
+    if (summary) summary.textContent = reasoningSummaryText(ms, done);
+    if (reasoningText && (block._renderedText !== reasoningText || block._readmeContext !== readmeContext)) {
+        const content = block.querySelector('.scp-reasoning-content');
+        if (content) {
+            content.innerHTML = renderMarkdown(reasoningText);
+            postProcessHTMLBlocks(content, !done || readmeContext);
+        }
+        block._renderedText = reasoningText;
+        block._readmeContext = readmeContext;
+    }
+    return block;
 }
 
 export function getDisplayContent(rawText, settings) {
     let text = rawText;
     const trimLines = (settings.reasoningTrimStrings || '').split('\n').map(s => s.trim()).filter(Boolean);
     for (const ts of trimLines) text = text.split(ts).join('');
-    
+
     const pats = [/<think>([\s\S]*?)<\/think>/i, /<thinking>([\s\S]*?)<\/thinking>/i];
     let reasoning = null;
     for (const p of pats) {
@@ -330,10 +470,23 @@ export function getDisplayContent(rawText, settings) {
     return { reasoning, content: text };
 }
 
+function _hasSubstantiveReplacement(result, settings) {
+    if(settings.requireMemoryApproval&&parseMemoryBlockFromText(result?.text||'')?.length)return true;
+    let visible = stripMemoryBlock(result?.text || '');
+    const lb = parseLBChangesFromText(visible), char = parseCharChangesFromText(visible);
+    const creation = parseCharCreationFromText(visible), chat = parseChatChangesFromText(visible);
+    if (lb?.length) visible = stripLBChangesBlock(visible);
+    if (char?.length) visible = stripCharChangesBlock(visible);
+    if (creation) visible = stripCharCreationBlock(visible);
+    if (chat?.length) visible = stripChatChangesBlock(visible);
+    visible = extractToolCallPlaceholders(visible).text.replace(/\x00TC_\d+\x00/g, '');
+    return !!(lb?.length || char?.length || creation || chat?.length || getDisplayContent(visible, settings).content.trim());
+}
+
 export function extractToolCallPlaceholders(text, startIndex = 0) {
     let tcIndex = startIndex;
     let result = text;
-    
+
     result = result.replace(/```tool_call\n?([\s\S]*?)```/gi, (match, inner) => {
         const blockTcs = parseToolCallsFromText(`\`\`\`tool_call\n${inner}\n\`\`\``);
         let phs = '';
@@ -343,7 +496,7 @@ export function extractToolCallPlaceholders(text, startIndex = 0) {
         }
         return phs;
     });
-    
+
     result = result.replace(/```tool_call\n?([\s\S]*)$/gi, (match, inner) => {
         const blockTcs = parseToolCallsFromText(`\`\`\`tool_call\n${inner}\n\`\`\``);
         let phs = '';
@@ -353,7 +506,7 @@ export function extractToolCallPlaceholders(text, startIndex = 0) {
         }
         return phs;
     });
-    
+
     return { text: result, nextIndex: tcIndex };
 }
 
@@ -361,10 +514,11 @@ export function extractToolCallPlaceholders(text, startIndex = 0) {
 
 export function _renderMsgBodyContent(msgEl, msg) {
     const settings = getSettings();
+    const inertHTML = isReadmeDerived(msg);
     msgEl.querySelectorAll('.scp-tool-call-item').forEach(c => c.remove());
 
     const cleanContent = stripMemoryBlock(msg.content);
-    let displayText = cleanContent;
+    let displayText = msg.role === 'assistant' && !inertHTML && !msg._streamPending ? stripNativePromptBlocks(cleanContent) : cleanContent;
     let reasoning = msg.reasoning !== undefined ? (msg.reasoning || null) : null;
 
     let tcIndex = 0;
@@ -373,7 +527,7 @@ export function _renderMsgBodyContent(msgEl, msg) {
         reasoning = resR.text;
         tcIndex = resR.nextIndex;
     }
-    
+
     const resC = extractToolCallPlaceholders(displayText, tcIndex);
     displayText = resC.text;
     tcIndex = resC.nextIndex;
@@ -403,14 +557,19 @@ export function _renderMsgBodyContent(msgEl, msg) {
             body.insertBefore(rBlock, body.firstChild);
         }
         rBlock.style.display = '';
+        const rSummary = rBlock.querySelector('.scp-reasoning-summary');
+        if (rSummary) rSummary.textContent = reasoningSummaryText(msg.reasoningMs, true);
         rBlock.querySelector('.scp-reasoning-content').innerHTML = renderMarkdown(reasoning);
-        postProcessHTMLBlocks(rBlock.querySelector('.scp-reasoning-content'));
+        postProcessHTMLBlocks(rBlock.querySelector('.scp-reasoning-content'), inertHTML);
+        rBlock._renderedText = reasoning;
+        rBlock._readmeContext = inertHTML;
     } else if (rBlock) {
         rBlock.remove();
     }
 
     const contentEl = msgEl.querySelector('.scp-msg-content');
-    
+
+    msgEl.querySelectorAll('.scp-msg-attachments').forEach(c => c.remove());
     if (msg.attachments && msg.attachments.length > 0) {
         const attWrap = document.createElement('div');
         attWrap.className = 'scp-msg-attachments';
@@ -418,22 +577,52 @@ export function _renderMsgBodyContent(msgEl, msg) {
             const badge = document.createElement('div');
             badge.className = 'scp-msg-att-badge';
             if (att.isImage) {
-                badge.innerHTML = `<img src="${att.dataUrl}"> <span>${escHtml(att.name)}</span>`;
+                badge.innerHTML = `<img src="${escHtml(att.dataUrl || '')}"> <span>${escHtml(att.name)}</span>`;
                 badge.onclick = () => _openImageLightbox(att);
             } else {
                 badge.innerHTML = `<i class="fa-solid fa-file"></i> <span>${escHtml(att.name)}</span>`;
                 badge.onclick = () => _openTextLightbox(att);
             }
+            // Remove the attachment from this message (it is re-sent with every later request otherwise).
+            const rm = document.createElement('button');
+            rm.className = 'scp-msg-att-remove';
+            rm.type = 'button';
+            rm.title = 'Remove attachment';
+            rm.textContent = '✕';
+            rm.addEventListener('click', e => {
+                e.stopPropagation();
+                if (state.generating) return;
+                const sess = getCurrentSession();
+                if (!sess) return;
+                const target = sess.messages.find(m => m.id === msg.id) || msg;
+                target.attachments = (target.attachments || []).filter(a => a !== att && !(a.id && a.id === att.id));
+                if (target !== msg) msg.attachments = target.attachments;
+                saveSessionsToMetadata();
+                _renderMsgBodyContent(msgEl, target);
+                updateMsgCount(sess);
+            });
+            badge.appendChild(rm);
             attWrap.appendChild(badge);
         });
         body.insertBefore(attWrap, body.firstChild);
     }
 
     if (contentEl) {
-        const lbChanges = parseLBChangesFromText(msg.content);
-        const charChanges = parseCharChangesFromText(msg.content);
-        const charCreation = parseCharCreationFromText(msg.content);
-        const chatChanges = parseChatChangesFromText(msg.content);
+        const isAssistantReply = msg.role === 'assistant';
+        // Cards bind their source version to the active swipe. Legacy assistant
+        // messages may not have swipe metadata until the swipe bar is refreshed,
+        // so create the equivalent baseline before any card captures it.
+        if (isAssistantReply && (!Array.isArray(msg.swipes) || !msg.swipes.length)) {
+            const hasProposal = parseLBChangesFromText(msg.content)?.length
+                || parseCharChangesFromText(msg.content)?.length
+                || parseCharCreationFromText(msg.content)
+                || parseChatChangesFromText(msg.content)?.length;
+            if (hasProposal) { msg.swipes = [{ content: msg.content, reasoning: msg.reasoning || null }]; msg.swipeIndex = 0; }
+        }
+        const lbChanges = isAssistantReply ? parseLBChangesFromText(msg.content) : null;
+        const charChanges = isAssistantReply ? parseCharChangesFromText(msg.content) : null;
+        const charCreation = isAssistantReply ? parseCharCreationFromText(msg.content) : null;
+        const chatChanges = isAssistantReply ? parseChatChangesFromText(msg.content) : null;
         const needsStrip = lbChanges?.length || charChanges?.length || charCreation || chatChanges?.length;
 
         if (needsStrip) {
@@ -442,33 +631,42 @@ export function _renderMsgBodyContent(msgEl, msg) {
             if (charChanges?.length) stripped = stripCharChangesBlock(stripped);
             if (charCreation) stripped = stripCharCreationBlock(stripped);
             if (chatChanges?.length) stripped = stripChatChangesBlock(stripped);
-            
+
             contentEl.innerHTML = renderMarkdown(getDisplayContent(stripped, settings).content);
-            postProcessHTMLBlocks(contentEl);
-            
-            if (lbChanges?.length) renderProposalCard(lbChanges, msgEl);
-            if (charChanges?.length) renderCharProposalCard(charChanges, msgEl);
-            if (charCreation) renderCharCreationCard(charCreation, msgEl);
-            if (chatChanges?.length) renderChatProposalCard(chatChanges, msgEl);
+            postProcessHTMLBlocks(contentEl, inertHTML);
+
+            if (!msg._branchHistorical) {
+                if (lbChanges?.length) renderProposalCard(lbChanges, msgEl);
+                if (charChanges?.length) renderCharProposalCard(charChanges, msgEl);
+                if (charCreation) renderCharCreationCard(charCreation, msgEl);
+                if (chatChanges?.length) renderChatProposalCard(chatChanges, msgEl);
+            } else contentEl.appendChild(Object.assign(document.createElement('small'), { textContent: 'Historical proposal copied from the source conversation. World changes are not replayed.', className: 'scp-x-muted' }));
+            // Rendering can add stable proposal IDs to the source. Rebase these
+            // synchronous render-time normalizations before the detached node is
+            // appended, while sibling callbacks still require their own block
+            // to match exactly.
+            msgEl.querySelectorAll?.(`[data-for="${msg.id}"]`).forEach(card => card._acceptOwnRenderedSourceVersion?.());
         } else {
             contentEl.innerHTML = renderMarkdown(getDisplayContent(displayText, settings).content);
-            postProcessHTMLBlocks(contentEl);
+            postProcessHTMLBlocks(contentEl, inertHTML);
         }
     }
 
+    if (!msg._branchHistorical && msg.role === 'assistant') renderNativePromptCards(msg, msgEl);
     const currentSwipe = msg.swipes?.[msg.swipeIndex || 0];
+    if(!msg._branchHistorical&&msg.role==='assistant')renderProposedMemoryChanges(msgEl.querySelector('.scp-msg-body')||msgEl,msg.id);
     if (currentSwipe?.historyLines?.length) {
         const hw = document.createElement('div');
         hw.className = 'scp-msg-hist-wrap';
-        
+
         const cEl = document.createElement('div');
         cEl.className = 'scp-msg-content scp-lb-history-content';
         cEl.style.cssText = 'margin-top:10px; padding:8px 12px; background:var(--scp-accent-bg); border:1px solid var(--scp-accent-dim); border-radius:6px;';
-        
+
         import('../features/feature-lorebook-ui.js').then(m => m.renderLBHistoryContent({ appliedLines: currentSwipe.historyLines }, cEl));
 
         hw.appendChild(cEl);
-        
+
         const swipeBar = body.querySelector('.scp-swipe-bar');
         if (swipeBar) body.insertBefore(hw, swipeBar);
         else body.appendChild(hw);
@@ -548,9 +746,19 @@ export function createMsgEl(msg, onCopy, onEdit, onDelete, onRegen) {
     };
 
     actions.appendChild(makeBtn(I.copy, 'Copy', '', () => onCopy(msg)));
+    const pin = makeBtn('', 'Pin to Copilot context', 'scp-x-message-action', () => { const pinned = pinCopilotMessage(msg); syncPin(); globalThis.toastr?.success(pinned ? 'Message pinned to Copilot context.' : 'Message unpinned.'); });
+    const syncPin = () => syncPinButton(pin, !!copilotContextPin(msg));
+    pin.classList.add('scp-copilot-pin'); pin.dataset.messageId = msg.id;
+    syncPin(); actions.appendChild(pin);
+    actions.appendChild(makeBtn('<i class="fa-solid fa-code-branch"></i>', 'Branch conversation here', 'scp-x-message-action', () => branchFromMessage(msg.id).catch(error => toastr.error(error.message))));
     actions.appendChild(makeBtn(I.edit, 'Edit', '', () => onEdit(wrap, msg)));
     actions.appendChild(makeBtn(I.refresh, 'Regen', '', () => onRegen(wrap, msg)));
     actions.appendChild(makeBtn(I.trash, 'Delete', 'scp-msg-btn-danger', () => onDelete(wrap, msg)));
+    if (!isUser) {
+        const deleteSwipe = makeBtn(I.deleteSwipe, 'Delete current swipe', 'scp-msg-btn-danger scp-delete-swipe', () => handleDeleteSwipe(wrap, msg));
+        deleteSwipe.hidden = (msg.swipes?.length || 1) < 2;
+        actions.appendChild(deleteSwipe);
+    }
 
     const isStarred = isMessageStarred(msg.id);
     const starBtn = makeBtn(isStarred ? I.starFill : I.star, isStarred ? 'Unstar' : 'Star message', `scp-msg-btn-star${isStarred ? ' starred' : ''}`, () => {
@@ -598,19 +806,19 @@ export function createMsgEl(msg, onCopy, onEdit, onDelete, onRegen) {
             if (prevBtn.disabled || state.generating) return;
             const session = getCurrentSession();
             if (!getSwipesForMsg(session, msg.id)) return;
-            
+
             const bdy = wrap.querySelector('.scp-msg-body');
             if (bdy) {
                 bdy.classList.remove('scp-swipe-anim-right', 'scp-swipe-anim-left');
-                bdy.classList.add('scp-swipe-anim-out-right'); 
+                bdy.classList.add('scp-swipe-anim-out-right');
                 await new Promise(r => setTimeout(r, 150));
             }
-            
+
             if (navigateSwipe(session, msg.id, -1)) {
                 if (bdy) {
                     bdy.classList.remove('scp-swipe-anim-out-right');
                     void bdy.offsetWidth;
-                    bdy.classList.add('scp-swipe-anim-left'); 
+                    bdy.classList.add('scp-swipe-anim-left');
                 }
                 _renderMsgBodyContent(wrap, session.messages.find(m => m.id === msg.id));
                 updateSwipeBar(wrap, session, msg.id);
@@ -620,14 +828,15 @@ export function createMsgEl(msg, onCopy, onEdit, onDelete, onRegen) {
         nextBtn.addEventListener('click', async () => {
             if (nextBtn.disabled || state.generating) return;
             const session = getCurrentSession();
+            if (!session) return;
             const msgData = session.messages.find(m => m.id === msg.id);
             if (!msgData) return;
-            
+
             if (msgData.swipeIndex !== undefined && msgData.swipeIndex < (msgData.swipes?.length || 1) - 1) {
                 const bdy = wrap.querySelector('.scp-msg-body');
                 if (bdy) {
                     bdy.classList.remove('scp-swipe-anim-right', 'scp-swipe-anim-left');
-                    bdy.classList.add('scp-swipe-anim-out-left'); 
+                    bdy.classList.add('scp-swipe-anim-out-left');
                     await new Promise(r => setTimeout(r, 150));
                 }
 
@@ -635,7 +844,7 @@ export function createMsgEl(msg, onCopy, onEdit, onDelete, onRegen) {
                     if (bdy) {
                         bdy.classList.remove('scp-swipe-anim-out-left');
                         void bdy.offsetWidth;
-                        bdy.classList.add('scp-swipe-anim-right'); 
+                        bdy.classList.add('scp-swipe-anim-right');
                     }
                     _renderMsgBodyContent(wrap, session.messages.find(m => m.id === msg.id));
                     updateSwipeBar(wrap, session, msg.id);
@@ -654,13 +863,14 @@ export function createMsgEl(msg, onCopy, onEdit, onDelete, onRegen) {
 
     wrap.appendChild(avatarWrap); wrap.appendChild(body);
     _renderMsgBodyContent(wrap, msg);
-    
+
     return wrap;
 }
 
 // ─── Swipes and Generation ──────────────────────────────────────────────────────
 
 export function getLastAssistantMsgId(session) {
+    if (!session) return null;
     for (let i = session.messages.length - 1; i >= 0; i--) {
         const m = session.messages[i];
         if (m.role === 'user') return null;
@@ -671,11 +881,27 @@ export function getLastAssistantMsgId(session) {
     return null;
 }
 
+function ensureMessageSwipes(msg) {
+    if (!msg.swipes?.length) {
+        msg.swipes = [{
+            content: msg.content, reasoning: msg.reasoning || null, reasoningMs: msg.reasoningMs,
+            toolCalls: msg.toolCalls, readmeContext: msg.readmeContext,
+            ...(msg._branchHistorical?{_branchHistorical:true}:{}),
+        }];
+        msg.swipeIndex = 0;
+    } else if (msg.swipes.length === 1 && msg.swipes[0].content === msg.content) {
+        // Older records may have copied a partial reply into its first swipe without metadata.
+        msg.swipes[0].readmeContext ??= msg.readmeContext;
+        msg.swipes[0].toolCalls ??= msg.toolCalls;
+    }
+    if (msg.swipeIndex === undefined) msg.swipeIndex = 0;
+}
+
 export function getSwipesForMsg(session, msgId) {
+    if (!session) return null;
     const msg = session.messages.find(m => m.id === msgId);
     if (!msg) return null;
-    if (!msg.swipes) msg.swipes = [{ content: msg.content, reasoning: msg.reasoning || null }];
-    if (msg.swipeIndex === undefined) msg.swipeIndex = 0;
+    ensureMessageSwipes(msg);
     return msg;
 }
 
@@ -685,7 +911,10 @@ export function addSwipe(session, msgId, content, reasoning = null) {
     msg.swipes.push({ content, reasoning: reasoning || null });
     msg.swipeIndex = msg.swipes.length - 1;
     msg.content = content;
+    delete msg._branchHistorical;
     msg.reasoning = reasoning || null;
+    msg.toolCalls = undefined;
+    msg.readmeContext = undefined;
     saveSessionsToMetadata();
 }
 
@@ -700,9 +929,46 @@ export function navigateSwipe(session, msgId, dir) {
     msg.swipeIndex = newIdx;
     msg.content = msg.swipes[newIdx].content;
     msg.reasoning = msg.swipes[newIdx].reasoning || null;
+    msg.reasoningMs = msg.swipes[newIdx].reasoningMs ?? null;
+    msg.toolCalls = msg.swipes[newIdx].toolCalls;     // cards must follow the swipe, not leak between swipes
+    msg.readmeContext = msg.swipes[newIdx].readmeContext;
+    if(msg.swipes[newIdx]._branchHistorical===true)msg._branchHistorical=true;else delete msg._branchHistorical;
     saveSessionsToMetadata();
     updateMsgCount(session);
     return true;
+}
+
+export function deleteCurrentSwipe(session, msgId) {
+    const msg = getSwipesForMsg(session, msgId);
+    if (!msg || msg.role !== 'assistant' || msg.swipes.length < 2 || state.generating) return false;
+    // Surviving variants keep their identity even when the original is removed.
+    for (const [index, swipe] of msg.swipes.entries()) swipe.journalId ||= index === 0 ? 'original' : genId('journal_swipe');
+    removeCopilotMessagePin(session, msg);
+    msg.swipes.splice(msg.swipeIndex || 0, 1);
+    msg.swipeIndex = Math.min(msg.swipeIndex || 0, msg.swipes.length - 1);
+    const swipe = msg.swipes[msg.swipeIndex];
+    msg.content = swipe.content;
+    msg.reasoning = swipe.reasoning || null;
+    msg.reasoningMs = swipe.reasoningMs ?? null;
+    msg.toolCalls = swipe.toolCalls;
+    msg.readmeContext = swipe.readmeContext;
+    if (swipe._branchHistorical === true) msg._branchHistorical = true; else delete msg._branchHistorical;
+    saveSessionsToMetadata();
+    updateMsgCount(session);
+    return true;
+}
+
+export async function handleDeleteSwipe(wrap, msg) {
+    const session = getCurrentSession(), activation = getSessionActivationToken();
+    if (!session?.messages.includes(msg) || state.generating || (msg.swipes?.length || 1) < 2) return;
+    const swipe = msg.swipes[msg.swipeIndex || 0];
+    const confirmed = await showCustomDialog({ type: 'confirm', title: 'Delete current swipe',
+        message: `Delete swipe ${(msg.swipeIndex || 0) + 1} of ${msg.swipes.length}? Other swipes will be kept.` });
+    if (!confirmed || getCurrentSession() !== session || getSessionActivationToken() !== activation ||
+        msg.swipes[msg.swipeIndex || 0] !== swipe || !deleteCurrentSwipe(session, msg.id)) return;
+    _renderMsgBodyContent(wrap, msg);
+    updateSwipeBar(wrap, session, msg.id);
+    toastr.success('Current swipe deleted.');
 }
 
 export function updateSwipeBar(msgEl, session, msgId) {
@@ -710,11 +976,10 @@ export function updateSwipeBar(msgEl, session, msgId) {
     if (!bar) return;
     const msg = session.messages.find(m => m.id === msgId);
     if (!msg) return;
-    if (!msg.swipes) {
-        msg.swipes = [{ content: msg.content, reasoning: msg.reasoning || null }];
-        msg.swipeIndex = 0;
-    }
+    ensureMessageSwipes(msg);
     const total = msg.swipes.length;
+    const deleteSwipe = msgEl.querySelector('.scp-delete-swipe');
+    if (deleteSwipe) { deleteSwipe.hidden = total < 2; deleteSwipe.disabled = state.generating; }
     const cur = (msg.swipeIndex ?? 0) + 1;
     const prevBtn = bar.querySelector('.scp-swipe-prev');
     const nextBtn = bar.querySelector('.scp-swipe-next');
@@ -725,15 +990,23 @@ export function updateSwipeBar(msgEl, session, msgId) {
     bar.style.display = '';
 }
 
-export async function _runSwipeRegen(session, msgId, wrapEl) {
-    if (state.generating) return;
+export async function _runSwipeRegen(session, msgId, wrapEl, { truncateAfterSuccess = false } = {}) {
+    if (state.generating || !session || getCurrentSession() !== session) return;
+    const activation = getSessionActivationToken();
+    const operation = new AbortController();
+    state.abortController = operation;
+    state.generationOwner = operation;
+    const isCurrent = () => !operation.signal.aborted && getSessionActivationToken() === activation && getCurrentSession() === session;
+    let providerController = null;
+    const onController = controller => {
+        providerController = controller;
+        controller.signal.addEventListener('abort', () => operation.abort(), { once: true });
+        if (operation.signal.aborted) controller.abort();
+        else operation.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    };
     const msgData = session.messages.find(m => m.id === msgId);
-    if (!msgData) return;
+    if (!msgData) { if (state.abortController === operation) state.abortController = null; return; }
 
-    if (!msgData.swipes) {
-        msgData.swipes = [{ content: msgData.content, reasoning: msgData.reasoning || null }];
-        msgData.swipeIndex = 0;
-    }
 
     state.generating = true;
     state.activeToolCalls = [];
@@ -747,20 +1020,18 @@ export async function _runSwipeRegen(session, msgId, wrapEl) {
         await new Promise(r => setTimeout(r, 150));
     }
 
-    const placeholderContent = '';
-    msgData.swipes.push({ content: placeholderContent, reasoning: null });
-    msgData.swipeIndex = msgData.swipes.length - 1;
-    msgData.content = placeholderContent;
-    msgData.reasoning = null;
-    saveSessionsToMetadata();
-
-    updateSwipeBar(wrapEl, session, msgId);
+    if (!isCurrent()) {
+        body?.classList.remove('scp-swipe-anim-out-left');
+        if (state.generationOwner === operation) { state.abortController = null; state.generating = false; state.generationOwner = null; setGeneratingState(false); }
+        return;
+    }
+    const originalMessage = JSON.stringify(msgData);
 
     let streamContentEl = wrapEl.querySelector('.scp-msg-content');
     if (streamContentEl) streamContentEl.innerHTML = '';
-    const rBlock = wrapEl.querySelector('.scp-reasoning-block');
-    if (rBlock) rBlock.style.display = 'none';
-    
+    // The previous swipe's reasoning and tool cards must not stay visible; the stream rebuilds them.
+    wrapEl.querySelector('.scp-reasoning-block')?.remove();
+    wrapEl.querySelectorAll('.scp-tool-call-item').forEach(c => c.remove());
     wrapEl.querySelectorAll('.scp-lb-proposal-card').forEach(c => c.remove());
     wrapEl.querySelectorAll('.scp-msg-hist-wrap').forEach(c => c.remove());
 
@@ -772,19 +1043,35 @@ export async function _runSwipeRegen(session, msgId, wrapEl) {
 
     let cursorEl = null;
     const cleanupCursor = () => { if (cursorEl?.parentNode) cursorEl.remove(); cursorEl = null; };
+    let lastReasoningMs = null;
+    let readmeContext;
+    const markReadmeContext = () => { readmeContext = true; };
 
-    const onChunk = (text, reasoning) => {
+    // The window may be re-rendered while we stream (CHAT_CHANGED for the same chat): follow the live element.
+    const reattachMsgEl = () => {
+        if (wrapEl && wrapEl.isConnected !== false) return;
+        const el = document.querySelector(`.scp-msg[data-id="${msgId}"]`);
+        if (el) { wrapEl = el; streamContentEl = el.querySelector('.scp-msg-content'); }
+    };
+
+    const onChunk = (text, reasoning, reasoningMs, reasoningDone) => {
+        if (!isCurrent()) return;
         if (!cursorEl) {
             cursorEl = document.createElement('span');
             cursorEl.className = 'scp-stream-cursor';
             const bar = document.getElementById('scp-thinking-bar');
             if (bar) bar.style.display = 'flex';
         }
-        if (streamContentEl) {
+        if (reasoningMs != null) lastReasoningMs = reasoningMs;
+
+        if (!streamContentEl) return;
+        scheduleStreamRender(() => {
+            if (!isCurrent()) return;
+            reattachMsgEl();
+            if (!streamContentEl) return;
             let procReasoning = reasoning || '';
             let procText = stripMemoryBlock(text);
             let tcIndex = 0;
-            
             if (procReasoning) {
                 const resR = extractToolCallPlaceholders(procReasoning, tcIndex);
                 procReasoning = resR.text;
@@ -793,10 +1080,11 @@ export async function _runSwipeRegen(session, msgId, wrapEl) {
             const resC = extractToolCallPlaceholders(procText, tcIndex);
             procText = resC.text;
 
+            if (procReasoning) renderStreamingReasoning(wrapEl, procReasoning, reasoningMs, reasoningDone, readmeContext);
             const { content: disp } = getDisplayContent(procText, settings);
             streamContentEl.innerHTML = renderMarkdown(disp);
             if (procText) streamContentEl.appendChild(cursorEl);
-            postProcessHTMLBlocks(streamContentEl);
+            postProcessHTMLBlocks(streamContentEl, true);
 
             if (tcIndex > 0) {
                 const liveTCs = parseToolCallsFromText((reasoning || '') + '\n' + text);
@@ -805,66 +1093,117 @@ export async function _runSwipeRegen(session, msgId, wrapEl) {
                 }));
                 postProcessToolCalls(wrapEl, displayed);
             }
-        }
-        smartScrollToBottom();
+            smartScrollToBottom();
+        }, operation);
+    };
+
+    const restorePreviousSwipe = () => {
+        reattachMsgEl();
+        _renderMsgBodyContent(wrapEl, msgData);
+        updateSwipeBar(wrapEl, session, msgId);
     };
 
     try {
-        const tempSession = { ...session, messages: session.messages.filter(m => m.id !== msgId) };
+        const targetIndex = session.messages.findIndex(m => m.id === msgId);
+        const tempSession = { ...session, messages: session.messages.slice(0, targetIndex).filter(m => !m._tcTemp) };
         if (!apiMod) throw new Error("API module not loaded");
-        
-        const builtMessages = await apiMod.assembleMessages(tempSession, settings, null);
+
+        const nativeRequest = captureNativePromptRequest(tempSession, getSettings());
+        let preparedReadmeContext = false;
+        const builtMessages = await apiMod.assembleMessages(tempSession, settings, null, null, { nativeRequest, checkCurrent: apiMod.captureAssemblyCheck(isCurrent), onReadmeContext() { preparedReadmeContext = true; } });
+        if (!isCurrent()) return;
         const fullPromptText = builtMessages.map(m => m.content).join('\n');
         const tokensIn = await apiMod.estimateTokens(fullPromptText);
 
-        const result = await apiMod.callGenerate(tempSession, settings, null, onChunk);
+        if (!isCurrent()) return;
+        let result = await apiMod.callGenerate(tempSession, settings, null, onChunk, { preparedMessages: builtMessages, preparedReadmeContext, isCurrent, onController, onReadmeContext: markReadmeContext });
+        if (!isCurrent()) return;
+        // The provider clears its controller after responding. Keep Stop bound to
+        // this whole swipe while tools and later provider rounds are pending.
+        if (!state.abortController || state.abortController === providerController) state.abortController = operation;
+        cancelStreamRender(operation);
         cleanupCursor();
+        reattachMsgEl();
 
-        if (result === null) {
-            msgData.swipes.pop();
-            msgData.swipeIndex = msgData.swipes.length - 1;
-            msgData.content = msgData.swipes[msgData.swipeIndex]?.content || '';
-            msgData.reasoning = msgData.swipes[msgData.swipeIndex]?.reasoning || null;
-            saveSessionsToMetadata();
-            _renderMsgBodyContent(wrapEl, msgData);
-            updateSwipeBar(wrapEl, session, msgId);
-            return;
+        if (result !== null && settings.toolsEnabled && getEnabledTools().length > 0) {
+            result = await apiMod.runToolRounds({
+                session: tempSession, settings, result, msgEl: wrapEl, contentEl: streamContentEl,
+                excludeMsgId: msgId, getReasoningMs: () => lastReasoningMs, isCurrent, onController, operationController: operation,
+                onReadmeContext: markReadmeContext,
+            });
         }
 
-        const { text: rawText, reasoning: fullReasoning } = result;
-        const fullText = normalizeCharNamesInBlock(rawText);
+        if (!isCurrent() || JSON.stringify(msgData) !== originalMessage) return;
+        if (result === null) {
+            restorePreviousSwipe();
+            return;
+        }
+        if (!_hasSubstantiveReplacement(result, settings)) { restorePreviousSwipe(); return; }
 
-        msgData.swipes[msgData.swipeIndex] = { content: fullText, reasoning: fullReasoning || null };
+        const { text: rawFullText, reasoning: fullReasoning } = result;
+        const finalMs = result.reasoningMs ?? lastReasoningMs ?? null;
+        const toolCalls = state.activeToolCalls.length ? JSON.parse(JSON.stringify(state.activeToolCalls)) : undefined;
+        if (!readmeContext) processMemoryUpdates(rawFullText || '', msgId);
+        const fullText = stripMemoryBlock(rawFullText || '');
+
+        ensureMessageSwipes(msgData);
+        if (truncateAfterSuccess) {
+            truncateAfter(session, msgId);
+            removeMsgElAfter(msgId);
+        }
+        msgData.swipes = [...msgData.swipes, { content: fullText, reasoning: fullReasoning || null, reasoningMs: finalMs, toolCalls, readmeContext }];
+        msgData.swipeIndex = msgData.swipes.length - 1;
         msgData.content = fullText;
+        delete msgData._branchHistorical;
         msgData.reasoning = fullReasoning || null;
+        msgData.reasoningMs = finalMs;
+        msgData.toolCalls = toolCalls;
+        msgData.readmeContext = msgData.swipes[msgData.swipeIndex].readmeContext;
+        bindNativePromptReply(session, msgData, nativeRequest);
         saveSessionsToMetadata();
 
+        reattachMsgEl();
         _renderMsgBodyContent(wrapEl, msgData);
         updateSwipeBar(wrapEl, session, msgId);
 
         if (tokensIn > 0) recordStat(SM.tokIn, tokensIn);
         const tokensOut = await apiMod.estimateTokens(fullText);
+        if (!isCurrent()) return;
         if (tokensOut > 0) recordStat(SM.tokOut, tokensOut);
         recordStat(SM.regen);
         updateMsgCount(session);
         if (uiWdgMod) uiWdgMod.playCompletionSound();
 
     } catch(err) {
+        cancelStreamRender(operation);
         cleanupCursor();
-        msgData.swipes.pop();
-        msgData.swipeIndex = msgData.swipes.length - 1;
-        msgData.content = msgData.swipes[msgData.swipeIndex]?.content || '';
-        msgData.reasoning = msgData.swipes[msgData.swipeIndex]?.reasoning || null;
-        saveSessionsToMetadata();
-        _renderMsgBodyContent(wrapEl, msgData);
-        updateSwipeBar(wrapEl, session, msgId);
+        if (isCurrent()) restorePreviousSwipe();
 
-        if (state.abortController?.signal?.aborted || err?.message === 'userStopped') {} 
-        else { showGenerationError(err); }
+        if (state.abortController?.signal?.aborted || err?.message === 'userStopped') {}
+        else if (isCurrent()) { showGenerationError(err); }
     } finally {
-        state.generating = false;
-        setGeneratingState(false);
+        body?.classList.remove('scp-swipe-anim-out-left');
+        if (streamContentEl && operation.signal.aborted && getSessionActivationToken() === activation && getCurrentSession() === session && JSON.stringify(msgData) === originalMessage) {
+            try { cancelStreamRender(operation); cleanupCursor(); restorePreviousSwipe(); } catch (_) {}
+        }
+        if (state.generationOwner === operation) {
+            if (state.abortController === operation || state.abortController === providerController) state.abortController = null;
+            state.generating = false;
+            state.generationOwner = null;
+            setGeneratingState(false);
+        }
     }
+}
+
+export function regenerateLastResponse(session) {
+    if (state.generating || !session || getCurrentSession() !== session) return;
+    const lastUser = session.messages.findLastIndex(message => message.role === 'user');
+    if (lastUser < 0) return;
+    const target = session.messages.slice(lastUser + 1).findLast(message => message.role === 'assistant');
+    if (!target) return apiMod.runGenerate(session, null, false);
+    const wrap = document.querySelector(`.scp-msg[data-id="${target.id}"]`);
+    if (!wrap) { renderSession(session); return; }
+    return _runSwipeRegen(session, target.id, wrap);
 }
 
 export function _refreshSwipeBars(session) {
@@ -897,7 +1236,7 @@ export function scrollToBottom() {
     const c = document.getElementById('scp-messages');
     if (!c) return;
     state.userScrolledUp = false;
-    
+
     // Делаем несколько попыток скролла, если окно еще не отрендерилось (например, при загрузке страницы)
     const tryScroll = (attempts = 0) => {
         if (c.offsetHeight > 0) {
@@ -920,7 +1259,7 @@ export function saveScrollPosition() {
 export function restoreScrollPosition() {
     const c = document.getElementById('scp-messages');
     if (!c) return;
-    
+
     const tryRestore = (attempts = 0) => {
         if (c.offsetHeight > 0) {
             if (state.userScrolledUp && state.savedScrollTop !== undefined) {
@@ -954,15 +1293,16 @@ export function setupMessagesScrollTracking() {
 export function addHistoryToSwipe(msgId, newLines, charName = null) {
     if (!msgId) return false;
     const session = getCurrentSession();
+    if (!session) return false;
     const msg = session.messages.find(m => m.id === msgId);
     if (!msg) return false;
-    if (!msg.swipes) msg.swipes = [{ content: msg.content, reasoning: msg.reasoning }];
+    ensureMessageSwipes(msg);
     const currentSwipe = msg.swipes[msg.swipeIndex || 0];
     if (!currentSwipe.historyLines) currentSwipe.historyLines = [];
     currentSwipe.historyLines.push(...newLines);
     if (charName && !currentSwipe._charName) currentSwipe._charName = charName;
     saveSessionsToMetadata();
-    
+
     const msgEl = document.querySelector(`.scp-msg[data-id="${msgId}"]`);
     if (msgEl) {
         let body = msgEl.querySelector('.scp-msg-body');
@@ -981,7 +1321,7 @@ export function addHistoryToSwipe(msgId, newLines, charName = null) {
             contentEl.style.background = 'var(--scp-accent-bg)';
             contentEl.style.border = '1px solid var(--scp-accent-dim)';
             contentEl.style.borderRadius = '6px';
-            
+
             import('../features/feature-lorebook-ui.js').then(m => {
                 m.renderLBHistoryContent(dummyMsg, contentEl);
                 histWrap.innerHTML = '';
@@ -1003,6 +1343,8 @@ export function handleEdit(wrapEl, msg) {
     wrapEl.classList.add('is-editing');
     const { charId, chatId } = getBindingKey();
     const session = getCurrentSession();
+    if (!session) { wrapEl.classList.remove('is-editing'); return; }
+    const activation = getSessionActivationToken();
     const contentEl = wrapEl.querySelector('.scp-msg-content');
     const original = msg.content;
 
@@ -1041,42 +1383,83 @@ export function handleEdit(wrapEl, msg) {
         const nc = document.createElement('div');
         nc.className = 'scp-msg-content';
 
-        const lbChanges = parseLBChangesFromText(textToRender);
-        const charChanges = parseCharChangesFromText(textToRender);
-        const charCreation = parseCharCreationFromText(textToRender);
-        const chatChanges = parseChatChangesFromText(textToRender);
-        let stripped = textToRender;
-        
-        if (lbChanges?.length) { 
-            stripped = stripLBChangesBlock(stripped); 
-            renderProposalCard(lbChanges, wrapEl); 
-        } else document.querySelector(`.scp-lb-proposal-card[data-for="${msg.id}"]`)?.remove();
-        
-        if (charChanges?.length) { 
-            stripped = stripCharChangesBlock(stripped); 
-            renderCharProposalCard(charChanges, wrapEl); 
+        const isAssistantReply = msg.role === 'assistant';
+        const lbChanges = isAssistantReply ? parseLBChangesFromText(textToRender) : null;
+        const charChanges = isAssistantReply ? parseCharChangesFromText(textToRender) : null;
+        const charCreation = isAssistantReply ? parseCharCreationFromText(textToRender) : null;
+        const chatChanges = isAssistantReply ? parseChatChangesFromText(textToRender) : null;
+        if (isAssistantReply && (!Array.isArray(msg.swipes) || !msg.swipes.length) && (lbChanges?.length || charChanges?.length || charCreation || chatChanges?.length)) {
+            msg.swipes = [{ content: msg.content, reasoning: msg.reasoning || null }]; msg.swipeIndex = 0;
+        }
+        let stripped = isAssistantReply && !isReadmeDerived(msg) ? stripNativePromptBlocks(textToRender) : textToRender;
+
+        if (lbChanges?.length) {
+            stripped = stripLBChangesBlock(stripped);
+            if(!msg._branchHistorical)renderProposalCard(lbChanges, wrapEl);
+        } else document.querySelector(`.scp-lb-proposal-card:not(.scp-native-prompt-card)[data-for="${msg.id}"]`)?.remove();
+
+        if (charChanges?.length) {
+            stripped = stripCharChangesBlock(stripped);
+            if(!msg._branchHistorical)renderCharProposalCard(charChanges, wrapEl);
         } else document.querySelectorAll(`.scp-char-proposal-card[data-for="${msg.id}"]`).forEach(c => c.remove());
-        
-        if (charCreation) { 
-            stripped = stripCharCreationBlock(stripped); 
-            renderCharCreationCard(charCreation, wrapEl); 
+
+        if (charCreation) {
+            stripped = stripCharCreationBlock(stripped);
+            if(!msg._branchHistorical)renderCharCreationCard(charCreation, wrapEl);
         } else document.querySelector(`.scp-char-creation-card[data-for="${msg.id}"]`)?.remove();
 
-        if (chatChanges?.length) { 
-            stripped = stripChatChangesBlock(stripped); 
-            renderChatProposalCard(chatChanges, wrapEl); 
+        if (chatChanges?.length) {
+            stripped = stripChatChangesBlock(stripped);
+            if(!msg._branchHistorical)renderChatProposalCard(chatChanges, wrapEl);
         } else document.querySelector(`.scp-chat-proposal-card[data-for="${msg.id}"]`)?.remove();
-        
+
+        wrapEl.querySelectorAll?.(`[data-for="${msg.id}"]`).forEach(card => card._acceptOwnRenderedSourceVersion?.());
+
         let tcIndex = 0;
         const resR = extractToolCallPlaceholders(stripped, tcIndex);
         const displayString = getDisplayContent(resR.text, getSettings()).content;
 
         nc.innerHTML = renderMarkdown(displayString);
-        postProcessHTMLBlocks(nc);
+        postProcessHTMLBlocks(nc, isReadmeDerived(msg));
         ta.replaceWith(nc);
         row.remove();
         wrapEl.classList.remove('is-editing');
+        if (!msg._branchHistorical && msg.role === 'assistant') renderNativePromptCards(msg, wrapEl, session);
         if (msg.toolCalls?.length) postProcessToolCalls(wrapEl, msg.toolCalls);
+    };
+
+    // One commit path for both save buttons: keep every other swipe field (history, tool calls, timing…).
+    const commitEdit = (newText, resend = false) => {
+        if (getSessionActivationToken() !== activation || getCurrentSession() !== session) return false;
+        const sessionObj = session.messages.find(m => m.id === msg.id);
+        if (!sessionObj || sessionObj.content !== original) { toastr.warning('The message changed while editing. Reopen the editor.'); return false; }
+        let receipt;
+        if (newText !== original) {
+            receipt = recordChangeProposalEvent(session, { id: genId('manual_message'), source: 'copilot-message', sourceMessageId: msg.id,
+                target: 'Copilot message / ' + msg.id, preview: 'Manual message edit', reversible: !resend });
+            if(resend)receipt.reason='Save & Resend also replaces later conversation messages. This snapshot records the text edit only; automatic text-only Undo is disabled. Use Save without Resend for a reversible text edit.';
+            receipt.actor = 'user'; receipt.sessionName = session.name; receipt.objectId = JSON.stringify(['copilot-message', session.id, msg.id]);
+            receipt.undoData = { sessionId: session.id, messageId: msg.id, swipeIndex: msg.swipeIndex || 0,
+                swipeId: msg.swipes?.[msg.swipeIndex || 0]?.journalId || 'original', before: original, after: newText };
+            receipt.applyPending = true;
+            try { persistLocalJournalNow(session); } catch (error) { toastr.error(error.message); return false; }
+        }
+        for (const obj of new Set([sessionObj, msg])) {
+            if (!obj) continue;
+            obj.content = newText;
+            if (Array.isArray(obj.swipes)) {
+                const idx = obj.swipeIndex ?? 0;
+                if (obj.swipes[idx]) obj.swipes[idx] = { ...obj.swipes[idx], content: newText };
+            }
+        }
+        if (receipt) {
+            delete receipt.applyPending; receipt.status = 'applied'; receipt.updatedAt = Date.now();
+            receipt.historical = { before: original, after: newText };
+            receipt.history.push({ id: genId('history'), status: 'applied', timestamp: receipt.updatedAt });
+            persistLocalJournalNow(session);
+        }
+        saveSessionsToMetadata();
+        return true;
     };
 
     cancelBtn.addEventListener('click', () => {
@@ -1088,15 +1471,7 @@ export function handleEdit(wrapEl, msg) {
             const rawText = ta.value.trim();
             if (!rawText) return;
             const newText = expandMacros(rawText);
-            
-            const msgObj = session.messages.find(m => m.id === msg.id);
-            if (msgObj) { msgObj.content = newText; saveSessionsToMetadata(); }
-            
-            msg.content = newText;
-            if (msg.swipes && msg.swipeIndex !== undefined) {
-                msg.swipes[msg.swipeIndex] = { content: newText, reasoning: msg.reasoning || null };
-                saveSessionsToMetadata();
-            }
+            if (!commitEdit(newText)) return;
             recordStat(SM.edit);
             restoreMessageDOM(newText);
             _updateMsgTokenCount(wrapEl, newText, true);
@@ -1107,28 +1482,91 @@ export function handleEdit(wrapEl, msg) {
         const rawText = ta.value.trim();
         if (!rawText) return;
         const newText = expandMacros(rawText);
-        
-        const msgObj = session.messages.find(m => m.id === msg.id);
-        if (msgObj) { msgObj.content = newText; saveSessionsToMetadata(); }
-
-        msg.content = newText;
-        if (msg.swipes && msg.swipeIndex !== undefined) {
-            msg.swipes[msg.swipeIndex] = { content: newText, reasoning: msg.reasoning || null };
-            saveSessionsToMetadata();
-        }
+        if (!commitEdit(newText, msg.role === 'user')) return;
         recordStat(SM.edit);
         restoreMessageDOM(newText);
         _updateMsgTokenCount(wrapEl, newText, true);
-        
-        truncateAfter(session, msg.id);
-        removeMsgElAfter(msg.id);
-        if (msg.role === 'user' && apiMod) await apiMod.runGenerate(session, newText, false);
+
+        // Only "Save & Resend" on a user message drops later messages and regenerates.
+        if (msg.role === 'user') {
+            truncateAfter(session, msg.id);
+            removeMsgElAfter(msg.id);
+            if (apiMod) await apiMod.runGenerate(session, newText, false);
+        }
     });
+}
+
+async function _runUserMessageRegen(session, msgId, wrapEl) {
+    if (!apiMod || state.generating || getCurrentSession() !== session) return;
+    const activation = getSessionActivationToken(), operation = new AbortController();
+    const isCurrent = () => !operation.signal.aborted && getSessionActivationToken() === activation && getCurrentSession() === session && state.generationOwner === operation;
+    const index = session.messages.findIndex(message => message.id === msgId);
+    if (index < 0) return;
+    const original = JSON.stringify(session.messages);
+    const tempSession = { ...session, messages: session.messages.slice(0, index + 1) };
+    const settings = getEffectiveSettings(session);
+    state.generating = true;
+    state.generationOwner = operation;
+    state.abortController = operation;
+    state.activeToolCalls = [];
+    setGeneratingState(true);
+    const onController = controller => {
+        controller.signal.addEventListener('abort', () => operation.abort(), { once: true });
+        operation.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    };
+    let readmeContext;
+    const markReadmeContext = () => { readmeContext = true; };
+    try {
+        let preparedReadmeContext = false;
+        const nativeRequest = captureNativePromptRequest(tempSession, getSettings());
+        const built = await apiMod.assembleMessages(tempSession, settings, null, null, {
+            nativeRequest, checkCurrent: apiMod.captureAssemblyCheck(isCurrent),
+            onReadmeContext() { preparedReadmeContext = true; },
+        });
+        if (!isCurrent()) return;
+        await apiMod.estimateTokens(built.map(message => message.content).join('\n'));
+        if (!isCurrent()) return;
+        let result = await apiMod.callGenerate(tempSession, settings, null, null, {
+            preparedMessages: built, preparedReadmeContext, isCurrent, onController, onReadmeContext: markReadmeContext,
+        });
+        if (!isCurrent() || result === null) return;
+        if (settings.toolsEnabled && getEnabledTools().length) {
+            state.abortController = operation;
+            result = await apiMod.runToolRounds({ session: tempSession, settings, result, msgEl: wrapEl, contentEl: null,
+                isCurrent, onController, operationController: operation, onReadmeContext: markReadmeContext });
+        }
+        if (!isCurrent() || result === null || JSON.stringify(session.messages) !== original || !_hasSubstantiveReplacement(result, settings)) return;
+        truncateAfter(session, msgId);
+        removeMsgElAfter(msgId);
+        const text = stripMemoryBlock(result.text || ''), toolCalls = state.activeToolCalls.length ? JSON.parse(JSON.stringify(state.activeToolCalls)) : undefined;
+        const replyMetadata = { reasoning: result.reasoning || null, reasoningMs: result.reasoningMs ?? null, toolCalls, readmeContext };
+        const answer = addMessage(session, 'assistant', text, replyMetadata);
+        if (answer) {
+            if (!readmeContext) processMemoryUpdates(result.text || '', answer.id);
+            answer.swipes = [{ content: text, ...replyMetadata }];
+            answer.swipeIndex = 0;
+            bindNativePromptReply(session, answer, nativeRequest);
+            appendMsgEl(answer);
+        }
+        updateMsgCount(session);
+        recordStat(SM.regen);
+    } catch (error) {
+        if (isCurrent()) showGenerationError(error);
+    } finally {
+        if (state.generationOwner === operation) {
+            state.abortController = null;
+            state.generating = false;
+            state.generationOwner = null;
+            setGeneratingState(false);
+        }
+    }
 }
 
 export async function handleMessageRegen(wrapEl, msg) {
     if (state.generating) return;
     const session = getCurrentSession();
+    if (!session) return;
+    const activation = getSessionActivationToken();
     const idx = session.messages.findIndex(m => m.id === msg.id);
     if (idx === -1) return;
 
@@ -1156,24 +1594,23 @@ export async function handleMessageRegen(wrapEl, msg) {
         if (!ok) return;
     }
 
+    if (getSessionActivationToken() !== activation || getCurrentSession() !== session) return;
     if (isUser) {
-        truncateAfter(session, msg.id);
-        removeMsgElAfter(msg.id);
-        updateMsgCount(session);
-        recordStat(SM.regen);
-        if (apiMod) apiMod.runGenerate(session, null, false);
-    } else {
-        if (msgsAfterCount > 0) {
-            truncateAfter(session, msg.id);
-            removeMsgElAfter(msg.id);
-            updateMsgCount(session);
+        const nextAssistant = session.messages[idx + 1]?.role === 'assistant' ? session.messages[idx + 1] : null;
+        if (nextAssistant) {
+            const nextEl = document.querySelector(`.scp-msg[data-id="${nextAssistant.id}"]`);
+            if (nextEl) return _runSwipeRegen(session, nextAssistant.id, nextEl, { truncateAfterSuccess: true });
         }
-        recordStat(SM.regen);
-        _runSwipeRegen(session, msg.id, wrapEl);
+        return _runUserMessageRegen(session, msg.id, wrapEl);
+    } else {
+        return _runSwipeRegen(session, msg.id, wrapEl, { truncateAfterSuccess: msgsAfterCount > 0 });
     }
 }
 
 export async function handleDelete(wrapEl, msg) {
+    const session = getCurrentSession();
+    if (!session) return;
+    const activation = getSessionActivationToken();
     const isUser = msg.role === 'user';
     const confirmed = await showCustomDialog({
         type: 'confirm',
@@ -1182,8 +1619,7 @@ export async function handleDelete(wrapEl, msg) {
             ? 'Delete this message and all subsequent messages?'
             : 'Delete this assistant message?',
     });
-    if (!confirmed) return;
-    const session = getCurrentSession();
+    if (!confirmed || getSessionActivationToken() !== activation || getCurrentSession() !== session) return;
     if (isUser) {
         truncateFrom(session, msg.id);
         removeMsgElAndBelow(msg.id);
@@ -1196,6 +1632,7 @@ export async function handleDelete(wrapEl, msg) {
 }
 
 export function renderSession(session) {
+    if (_journalOwner && (_journalOwner.session !== session || _journalOwner.token !== getSessionActivationToken())) closeChangeJournal();
     clearSearchHighlights();
     state.searchMatches = [];
     state.searchIdx = -1;
@@ -1203,6 +1640,7 @@ export function renderSession(session) {
     const c = document.getElementById('scp-messages');
     if (!c) return;
     c.innerHTML = '';
+    if (!session) { updateMsgCount(null); return; }
     if (!session.messages.length) {
         c.innerHTML = `
             <div class="scp-empty-state">
@@ -1236,7 +1674,7 @@ export function appendMsgEl(msg, isStreamInit = false) {
 
     const el = createMsgEl(msg, handleCopy, handleEdit, handleDelete, handleMessageRegen);
     c.appendChild(el);
-    
+
     if (!isStreamInit) {
         const session = getCurrentSession();
         updateMsgCount(session);
@@ -1257,7 +1695,7 @@ export function appendMsgEl(msg, isStreamInit = false) {
 export function removeMsgEl(msgId) {
     const el = document.querySelector(`.scp-msg[data-id="${msgId}"]`);
     if (!el) return;
-    document.querySelector(`.scp-lb-proposal-card[data-for="${msgId}"]`)?.remove();
+    document.querySelector(`.scp-lb-proposal-card:not(.scp-native-prompt-card)[data-for="${msgId}"]`)?.remove();
     document.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`).forEach(c => c.remove());
     document.querySelector(`.scp-char-creation-card[data-for="${msgId}"]`)?.remove();
     document.querySelector(`.scp-chat-proposal-card[data-for="${msgId}"]`)?.remove();
@@ -1272,7 +1710,7 @@ export function removeMsgElAndBelow(msgId) {
     for (const el of [...c.querySelectorAll('.scp-msg')]) {
         if (el.dataset.id === msgId) found = true;
         if (found) {
-            document.querySelector(`.scp-lb-proposal-card[data-for="${el.dataset.id}"]`)?.remove();
+            document.querySelector(`.scp-lb-proposal-card:not(.scp-native-prompt-card)[data-for="${el.dataset.id}"]`)?.remove();
             document.querySelectorAll(`.scp-char-proposal-card[data-for="${el.dataset.id}"]`).forEach(c => c.remove());
             document.querySelector(`.scp-char-creation-card[data-for="${el.dataset.id}"]`)?.remove();
             document.querySelector(`.scp-chat-proposal-card[data-for="${el.dataset.id}"]`)?.remove();
@@ -1292,7 +1730,7 @@ export function removeMsgElAfter(msgId) {
     let found = false;
     for (const el of [...c.querySelectorAll('.scp-msg')]) {
         if (found) {
-            document.querySelector(`.scp-lb-proposal-card[data-for="${el.dataset.id}"]`)?.remove();
+            document.querySelector(`.scp-lb-proposal-card:not(.scp-native-prompt-card)[data-for="${el.dataset.id}"]`)?.remove();
             document.querySelectorAll(`.scp-char-proposal-card[data-for="${el.dataset.id}"]`).forEach(card => card.remove());
             document.querySelector(`.scp-char-creation-card[data-for="${el.dataset.id}"]`)?.remove();
             document.querySelector(`.scp-chat-proposal-card[data-for="${el.dataset.id}"]`)?.remove();
@@ -1305,12 +1743,340 @@ export function removeMsgElAfter(msgId) {
 }
 
 let _tokenCalcTid = null;
+let _tokenCalcRevision = 0;
 let _isTokenCalculating = false;
 let _pendingTokenCalc = false;
 
+const _journalReconciliation = new WeakSet();
+const _journalUnavailable = new WeakMap();
+const lorebookJournalUnavailable = 'The lorebook target is unavailable. Reopen it in SillyTavern before Undo.';
+let _journalGeneration = 0;
+let _journalOwner = null;
+let filterJournal = null;
+export function closeChangeJournal() {
+    _journalGeneration++;
+    _journalOwner = null;
+    filterJournal = null;
+    const modal = document.getElementById('scp-journal-modal');
+    if (modal) {
+        const hadFocus = modal.contains?.(document.activeElement);
+        modal.style.display = 'none';
+        if (hadFocus) document.getElementById('scp-menu-trigger')?.focus();
+    }
+    document.getElementById('scp-journal-list')?.replaceChildren();
+}
+
+async function _reconcileJournalTargetOutcomes(session, generation) {
+    let changed = false;
+    for (const snapshot of getAcknowledgedChangeJournal(session)) {
+        const entry = getChangeJournal(session).find(entry => entry.id === snapshot.id);
+        if (snapshot !== entry) continue; // A final outcome is still awaiting persistence.
+        if (entry?.readOnly || entry?.manualApplyRequested) continue;
+        if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+        if (isChangeProposalOperationLive(entry)) continue;
+        // The native preset API can acknowledge a write, but a later cached
+        // read cannot prove an interrupted operation reached durable storage.
+        if (entry.source === 'native-prompt') continue;
+        const inspect = entry.source === 'lorebook' ? inspectLorebookProposal : entry.source === 'character' ? inspectCharacterProposal : entry.source === 'chat-edit' ? inspectChatProposal : null;
+        if ((!inspect || !entry.reversible || !entry.undoData) && entry.applyPending) {
+            changed = await transitionChangeProposalEvent(session, entry.id, 'failed', { reason: 'Outcome uncertain: an interrupted host operation cannot be verified. Inspect the target before proposing another change.', reversible: false }) || changed;
+            continue;
+        }
+        if (!inspect || !entry.reversible || !entry.undoData) continue;
+        if (entry.status === 'pending' && entry.applyPending) {
+            const target = await inspect(entry.undoData);
+            if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+            if (isChangeProposalOperationLive(entry)) continue;
+            if (target === 'unavailable') {
+                changed = await transitionChangeProposalEvent(session, entry.id, 'failed', { reason: entry.source === 'lorebook' ? lorebookJournalUnavailable : 'Target inspection is unavailable. The interrupted outcome cannot be confirmed; no target write was attempted.', reversible: false }) || changed;
+                continue;
+            }
+            if (target === 'after') {
+                changed = await transitionChangeProposalEvent(session, entry.id, 'applied') || changed;
+            } else if (target === 'conflict') {
+                changed = await transitionChangeProposalEvent(session, entry.id, 'failed', { reason: 'Recovery found a target that matches neither the captured prior nor proposed value; it was left untouched.' }) || changed;
+            } else if (target === 'before' && entry.applyPending) {
+                changed = await prepareChangeProposalEvent(session, entry.id, { applyPending: undefined, reason: 'The previous apply did not reach the host target; this proposal remains pending.' }) || changed;
+            }
+        } else if (entry.status === 'applied' && entry.undoPending) {
+            const target = await inspect(entry.undoData);
+            if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+            if (isChangeProposalOperationLive(entry)) continue;
+            if (target === 'unavailable') {
+                changed = await finishChangeProposalUndo(session, entry.id, 'undo-failed', { reason: entry.source === 'lorebook' ? lorebookJournalUnavailable : 'Target inspection is unavailable. No further undo write was attempted.' }) || changed;
+                continue;
+            }
+            if (target === 'before') {
+                changed = await finishChangeProposalUndo(session, entry.id, 'undone') || changed;
+            } else if (target === 'after') {
+                changed = await finishChangeProposalUndo(session, entry.id, 'undo-failed', { reason: 'Recovery found the proposed value still present; undo can be retried.' }) || changed;
+            } else if (target === 'conflict') {
+                changed = await finishChangeProposalUndo(session, entry.id, 'undo-conflict', { reason: 'Recovery found a target that matches neither captured value; it was left untouched.' }) || changed;
+            }
+        } else if (entry.status === 'applied') {
+            const target = await inspect(entry.undoData);
+            if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+            if (target === 'unavailable' && !_journalUnavailable.has(entry)) { _journalUnavailable.set(entry, 'Target inspection is unavailable. Undo is disabled.'); changed = true; }
+        }
+    }
+    if (changed && getCurrentSession() === session && generation === _journalGeneration && document.getElementById('scp-journal-modal')?.style.display !== 'none') openChangeJournal();
+}
+
+export function openChangeJournal() {
+    const generation = _journalGeneration;
+    const modal = document.getElementById('scp-journal-modal');
+    const list = document.getElementById('scp-journal-list');
+    if (!modal || !list) return;
+    const close = closeChangeJournal;
+    if (!modal.dataset.bound) {
+        modal.dataset.bound = 'true';
+        document.getElementById('scp-journal-close')?.addEventListener('click', close);
+        modal.addEventListener('click', event => { if (event.target === modal) close(); });
+        modal.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
+        for (const [id, type] of [['scp-journal-search', 'input'], ['scp-journal-source', 'change'], ['scp-journal-state', 'change']]) {
+            document.getElementById(id)?.addEventListener(type, () => filterJournal?.());
+        }
+    }
+    const session = getCurrentSession();
+    const firstOpen = !_journalOwner || _journalOwner.session !== session;
+    const search = document.getElementById('scp-journal-search');
+    const source = document.getElementById('scp-journal-source');
+    const stateFilter = document.getElementById('scp-journal-state');
+    if (firstOpen) {
+        if (search) search.value = '';
+        if (source) source.value = 'all';
+        if (stateFilter) stateFilter.value = 'all';
+    }
+    _journalOwner = { session, token: getSessionActivationToken() };
+    const activationToken = _journalOwner.token;
+    if (session && !_journalReconciliation.has(session)) {
+        _journalReconciliation.add(session);
+        _reconcileJournalTargetOutcomes(session, _journalGeneration).catch(error => console.warn('[ST-Copilot] Journal recovery check failed:', error))
+            .finally(() => _journalReconciliation.delete(session));
+    }
+    const promptLatest = new Map();
+    for (const event of getAcknowledgedPromptProposalEvents(session)) if (event?.id) promptLatest.set(event.id, event);
+    const promptRows = [...promptLatest.values()].map(event => {
+        const first = getAcknowledgedPromptProposalEvents(session).find(item => item?.id === event.id) || event;
+        return {
+            event, kind: 'prompt', id: event.id, status: event.status, timestamp: first.timestamp || event.timestamp || 0,
+            target: apiMod?.COPILOT_PROMPT_DEFINITIONS?.find(prompt => prompt.id === event.targetId)?.label || event.targetId || 'Prompt edit', scope: event.scope || 'session',
+            preview: (event.replacements || []).map(change => `− ${change.find}\n+ ${change.replace}`).join('\n\n'),
+            persistence: event.persistence,
+            reason: event.readOnly ? (event.reason || 'Unsupported prompt history is read-only.') : event.scope === 'session' ? '' : 'Global prompt settings do not provide a durable save acknowledgement.',
+            canReject: !event.readOnly && event.status === 'pending' && !['unknown', 'unconfirmed'].includes(event.persistence) && !isPromptProposalWriteInProgress(session, event.id),
+            canUndo: isValidPromptUndoEvent(event) && event.status === 'applied' && event.persistence !== 'unknown' && event.persistence !== 'unconfirmed' && !!event.beforeOverride,
+            history: [...new Set(getAcknowledgedPromptProposalEvents(session).filter(item => item?.id === event.id).map(item => item.status))],
+        };
+    });
+    const changeRows = getAcknowledgedChangeJournal(session).map(event => {
+        const entry = getChangeJournal(session).find(entry => entry.id === event.id);
+        const live = isChangeProposalOperationLive(entry);
+        const claimed = isChangeProposalOperationClaimed(entry);
+        return ({
+        event, kind: 'change', source: event.source, id: event.id, status: event.status, timestamp: event.createdAt || 0,
+        target: event.target, sourceMessageId: event.sourceMessageId, sourceSwipeId: event.sourceSwipeId, preview: event.preview,
+        manualApplyRequested: event.manualApplyRequested,
+        persistence: event.persistence, reason: event.manualApplyRequested ? '' : claimed ? 'This proposal is being saved. Wait for the operation result.' : live ? 'A journal decision is being saved.' : ['lorebook', 'native-prompt'].includes(event.source) && event.status === 'pending' && !event.readOnly ? 'Open the source proposal to review and apply this change.' : _journalUnavailable.get(entry) || event.reason || (event.reversible ? '' : 'Non-revertible proposal.'),
+        live,
+        claimed,
+        rawApplyPending: entry?.applyPending,
+        nativeUncertain: event.source === 'native-prompt' && !live && (entry?.applyPending || entry?.undoPending),
+        canReject: !event.readOnly && !live && event.status === 'pending' && !event.applyPending && !event.persistence && !event.undoPending,
+        canUndo: !event.readOnly && !live && event.status === 'applied' && (event.source !== 'character' || isValidCharacterUndoData(event.undoData)) && (event.source !== 'native-prompt' || isValidNativePromptUndoData(event.undoData)) && !_journalUnavailable.has(getChangeJournal(session).find(entry => entry.id === event.id)) && event.reversible && !!event.undoData && !event.undoPending && !event.persistence,
+        history: (event.history || []).map(item => item.status),
+        });
+    });
+    const rows = [...promptRows, ...changeRows].sort((a, b) => b.timestamp - a.timestamp);
+    list.replaceChildren();
+    const cards = [];
+    const objectGroups = new Map();
+    const groupKey = row => row.kind === 'prompt'
+        ? JSON.stringify(['copilot-prompt', row.event.scope, row.event.targetId])
+        : journalObjectId(row.event);
+    const groupCounts = new Map();
+    for (const row of rows) {
+        const key = groupKey(row);
+        groupCounts.set(key, (groupCounts.get(key) || 0) + 1);
+    }
+    const messages = new Map(Array.from(document.getElementById('scp-messages')?.querySelectorAll('.scp-msg') || [], el => [el.dataset.id, el]));
+    if (!rows.length) {
+        const empty = document.createElement('div'); empty.className = 'scp-journal-empty';
+        empty.textContent = 'No proposed changes in this Copilot session.'; list.appendChild(empty);
+    }
+    for (const row of rows) {
+        const card = document.createElement('article'); card.className = 'scp-journal-entry';
+        card.dataset.status = row.manualApplyRequested ? 'requested' : row.status;
+        const head = document.createElement('div'); head.className = 'scp-journal-entry-head';
+        const title = document.createElement('div'); title.className = 'scp-journal-entry-title'; title.textContent = row.target;
+        const status = document.createElement('div'); status.className = 'scp-journal-entry-status';
+        status.textContent = row.nativeUncertain ? 'Interrupted preset operation' : row.manualApplyRequested ? 'Legacy apply request'
+            : row.kind === 'prompt' && isPromptProposalWriteInProgress(session, row.id)
+            ? `${row.status} · decision in progress`
+            : row.kind === 'change' && (row.claimed || row.rawApplyPending)
+            ? `${row.status} · apply in progress`
+            : row.persistence === 'unconfirmed' || row.persistence === 'unknown'
+            ? `${row.status} · save unconfirmed`
+            : row.status === 'applied' && row.history.at(-1) === 'undo-pending' ? 'applied · undo unconfirmed' : row.status;
+        head.append(title, status); card.appendChild(head);
+        const preview = document.createElement('pre'); preview.className = 'scp-journal-entry-preview'; preview.textContent = row.preview || 'No preview captured.'; card.appendChild(preview);
+        const meta = document.createElement('div'); meta.className = 'scp-sp-hint';
+        meta.textContent = [row.source || row.kind, row.scope, row.timestamp ? new Date(row.timestamp).toLocaleString() : '', row.manualApplyRequested ? '' : row.history.join(' → ')].filter(Boolean).join(' · '); card.appendChild(meta);
+        if (row.reason) { const reason = document.createElement('div'); reason.className = 'scp-journal-entry-reason'; reason.textContent = row.reason; card.appendChild(reason); }
+        const actions = document.createElement('div'); actions.className = 'scp-journal-entry-actions';
+        const diff = document.createElement('button'); diff.type = 'button'; diff.textContent = 'Diff';
+        diff.addEventListener('click', async () => {
+            const event = row.event;
+            const data = event.undoData || event.diffData;
+            diff.disabled = true;
+            try {
+                let before, after;
+                if (row.kind === 'prompt') {
+                    const settings = getEffectiveSettings(session);
+                    const definition = apiMod?.COPILOT_PROMPT_DEFINITIONS?.find(item => item.id === event.targetId);
+                    before = event.beforeText ?? (event.beforeOverride?.present ? event.beforeOverride.value?.text ?? event.beforeOverride.value : definition?.defaultText ?? '');
+                    after = event.afterText ?? event.previewText ?? row.preview;
+                } else if (data) {
+                    before = row.source === 'lorebook' ? data.beforeEntry : data.beforeSettings ?? data.before;
+                    after = row.source === 'lorebook' ? data.afterEntry : data.afterSettings ?? data.after;
+                } else if (row.status === 'pending') { before = ''; after = row.preview; }
+                else throw new Error('Historical Before/After snapshots were not captured for this legacy entry.');
+                if(event.historical){before=event.historical.before;after=event.historical.after;}
+                if (getCurrentSession() !== session || getSessionActivationToken() !== activationToken) return;
+                openTextDiffModal('Historical change: ' + row.target, journalText(before) ?? '', journalText(after) ?? '');
+            } catch (error) { diff.title = error.message; toastr.warning(error.message, EXT_DISPLAY); }
+            finally { diff.disabled = false; }
+        });
+        actions.appendChild(diff);
+        if (row.sourceMessageId) {
+            const message = messages.get(row.sourceMessageId);
+            if (message) {
+                const jump = document.createElement('button'); jump.type = 'button'; jump.textContent = 'View in chat';
+                jump.addEventListener('click', () => {
+                    if (getSessionActivationToken() !== activationToken || getCurrentSession() !== session) return;
+                    if (row.source === 'native-prompt') {
+                        const source = session.messages.find(m => m.id === row.sourceMessageId);
+                        const index = source?.swipes?.findIndex((swipe, i) => (swipe.journalId || (i === 0 ? 'original' : null)) === row.sourceSwipeId);
+                        if (!(index >= 0)) return;
+                        if (index !== (source.swipeIndex || 0)) {
+                            navigateSwipe(session, source.id, index - (source.swipeIndex || 0));
+                            _renderMsgBodyContent(message, source);
+                            updateSwipeBar(message, session, source.id);
+                        }
+                    }
+                    closeChangeJournal(); message.scrollIntoView({ block: 'center' });
+                });
+                actions.appendChild(jump);
+            }
+        }
+        if (row.canReject) {
+            const reject = document.createElement('button'); reject.type = 'button'; reject.textContent = 'Reject';
+            reject.addEventListener('click', async () => {
+                if (row.kind === 'change' && isChangeProposalOperationLive(getChangeJournal(session).find(event => event.id === row.id))) {
+                    reject.disabled = true;
+                    reject.title = 'An operation for this proposal is being saved. Wait for its result.';
+                    return;
+                }
+                reject.disabled = true;
+                const saved = row.kind === 'prompt' ? await rejectPromptProposalFromJournal(session, row.id) : await transitionChangeProposalEvent(session, row.id, 'rejected');
+                if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+                if (!saved) { reject.disabled = false; reject.title = 'The session file did not confirm this rejection.'; return; }
+                renderSession(session); openChangeJournal();
+            });
+            actions.appendChild(reject);
+        }
+        if (row.canUndo) {
+            const undo = document.createElement('button'); undo.type = 'button'; undo.textContent = 'Undo';
+            undo.addEventListener('click', async () => {
+                const approved = await showCustomDialog({ type: 'confirm', title: 'Undo proposed change', message: `Restore the captured prior value for ${row.target}? The value is restored only if the current target still matches the proposal.` });
+                if (!approved || getCurrentSession() !== session || getSessionActivationToken() !== activationToken || generation !== _journalGeneration) return;
+                const current = captureChangeTargetGuard();
+                undo.disabled = true;
+                let result;
+                if (row.kind === 'prompt') {
+                    const promptManager = await import('./ui-prompt-manager.js');
+                    result = await promptManager.undoPromptProposalFromJournal(session, row.id);
+                }
+                else {
+                    const operationOwner = {};
+                    try {
+                        if (!await beginChangeProposalUndo(session, row.id, operationOwner)) result = { status: 'failed', reason: 'The undo intent could not be confirmed in the session file.' };
+                        else {
+                            const journalEvent = getChangeJournal(session).find(event => event.id === row.id);
+                            const adapter = row.source === 'native-prompt' ? data => undoNativePrompt(data, current) : row.source === 'lorebook' ? undoLorebookProposal : row.source === 'character' ? undoCharacterProposal : row.source === 'chat-edit' ? undoChatProposal : null;
+                            result = !current() ? { status: 'conflict', reason: 'The active session changed.' } : adapter ? await adapter(journalEvent?.undoData) : { status: 'non-revertible' };
+                            const outcome = result.status === 'undone' ? 'undone' : result.status === 'conflict' ? 'undo-conflict' : 'undo-failed';
+                            const reason = result.status === 'conflict'
+                                ? 'Conflict: the target changed since this proposal was applied. It was left untouched.'
+                                : result.status === 'undone' ? '' : result.reason || (result.status === 'unconfirmed' ? 'The target restore may have completed, but its result could not be confirmed.' : 'The target restore failed.');
+                            if (!(row.source === 'native-prompt' && result.status === 'unconfirmed') && !await finishChangeProposalUndo(session, row.id, outcome, { reason })) result = { status: 'unconfirmed', reason: 'The target was checked, but the journal could not confirm the undo result.' };
+                        }
+                    } finally {
+                        releaseChangeProposalOperation(session, row.id, operationOwner);
+                    }
+                }
+                if (getCurrentSession() !== session || generation !== _journalGeneration) return;
+                if (result.status !== 'undone') {
+                    undo.disabled = false;
+                    const reason = card.querySelector('.scp-journal-entry-reason') || document.createElement('div');
+                    reason.className = 'scp-journal-entry-reason';
+                    reason.textContent = result.status === 'conflict' ? 'Conflict: the target changed since this proposal was applied. It was left untouched.' : result.reason || 'Undo could not be confirmed in the session file.';
+                    if (!reason.parentNode) card.appendChild(reason);
+                    if (row.kind === 'change' && ['conflict', 'failed'].includes(result.status)) { renderSession(session); openChangeJournal(); }
+                    return;
+                }
+                renderSession(session); openChangeJournal();
+            });
+            actions.appendChild(undo);
+        }
+        if (actions.childElementCount) card.appendChild(actions);
+        const key = groupKey(row);
+        if (groupCounts.get(key) > 1) {
+            let group = objectGroups.get(key);
+            if (!group) {
+                const element = document.createElement('details'); element.className = 'scp-journal-group'; element.open = true;
+                const summary = document.createElement('summary');
+                summary.textContent = `${row.target} · ${groupCounts.get(key)} changes`;
+                element.appendChild(summary); list.appendChild(element);
+                group = { element, summary, title: row.target, cards: [] }; objectGroups.set(key, group);
+            }
+            group.element.appendChild(card); group.cards.push(card);
+        } else list.appendChild(card);
+        cards.push({ row, card });
+    }
+    const feedback = document.getElementById('scp-journal-status');
+    const noMatches = document.createElement('div'); noMatches.className = 'scp-journal-empty'; noMatches.textContent = 'No changes match these filters.';
+    filterJournal = () => {
+        const q = search?.value.trim().toLowerCase() || '';
+        let visible = 0;
+        for (const { row, card } of cards) {
+            const match = (!source?.value || source.value === 'all' || source.value === (row.source === 'native-prompt' ? 'prompt' : row.source || row.kind)) &&
+                (!stateFilter?.value || stateFilter.value === 'all' || stateFilter.value === card.dataset.status) &&
+                (!q || [row.target, row.preview, row.source || row.kind].join(' ').toLowerCase().includes(q));
+            card.hidden = !match;
+            if (match) visible++;
+        }
+        for (const group of objectGroups.values()) {
+            const count = group.cards.filter(card => !card.hidden).length;
+            group.element.hidden = !count;
+            group.summary.textContent = `${group.title} · ${count} of ${group.cards.length} changes`;
+            if (q && count) group.element.open = true;
+        }
+        if (feedback) feedback.textContent = `${session?.name || 'Current session'} · ${visible} of ${rows.length} changes`;
+        if (!visible && rows.length && !noMatches.parentNode) list.appendChild(noMatches);
+        else if (visible && noMatches.parentNode) noMatches.remove();
+    };
+    filterJournal();
+    modal.style.display = 'flex';
+    if (uiWinMod) uiWinMod.bringWindowToFront(modal);
+    if (firstOpen) search?.focus();
+}
+
 export function updateMsgCount(session) {
+    const revision = ++_tokenCalcRevision;
     const el = document.getElementById('scp-msg-count');
-    if (el && session) el.textContent = `${session.messages.length} msgs`;
+    if (el) el.textContent = session ? `${session.messages.length} msgs` : '';
+    if (!session) { const token = document.getElementById('scp-token-count'); if (token) token.textContent = ''; }
 
     const tel = document.getElementById('scp-token-count');
     if (!tel || !session) return;
@@ -1324,15 +2090,15 @@ export function updateMsgCount(session) {
             try {
                 const settings = getEffectiveSettings();
                 const currentInput = document.getElementById('scp-input')?.value || '';
-                
+
                 if (apiMod && apiMod.assembleMessages && apiMod.estimateTokens) {
                     try {
                         const tempSess = { ...session, messages: [...session.messages] };
                         if (currentInput.trim() || state.pendingAttachments?.length) {
-                            tempSess.messages.push({ 
-                                id: 'tmp', 
-                                role: 'user', 
-                                content: currentInput, 
+                            tempSess.messages.push({
+                                id: 'tmp',
+                                role: 'user',
+                                content: currentInput,
                                 timestamp: Date.now(),
                                 attachments: state.pendingAttachments || []
                             });
@@ -1341,7 +2107,7 @@ export function updateMsgCount(session) {
                         const fullText = builtMsgs.map(m => m.content).join('\n');
                         const tokens = await apiMod.estimateTokens(fullText);
                         const node = document.getElementById('scp-token-count');
-                        if (node) node.textContent = `~${tokens} tkns`;
+                        if (node && revision === _tokenCalcRevision && getCurrentSession()?.id === session.id) node.textContent = `~${tokens} tkns`;
                         return;
                     } catch (e) {
                         console.warn('ST-Copilot: Exact token calculation failed, falling back', e);
@@ -1351,7 +2117,7 @@ export function updateMsgCount(session) {
                 const ctx = SillyTavern.getContext();
                 const incHidden = !!settings.includeHiddenMessages;
 
-                let totalChars = (settings.systemPrompt || '').length;
+                let totalChars = (settings.systemPrompt || DEFAULT_SYSTEM_PROMPT).length;
 
                 const depth = Math.max(0, parseInt(settings.contextDepth) || 0);
                 const chat = ctx.chat || [];
@@ -1381,10 +2147,10 @@ export function updateMsgCount(session) {
                 totalChars += currentInput.length;
                 const count = Math.ceil(totalChars / 3.5);
                 const node = document.getElementById('scp-token-count');
-                if (node) node.textContent = `~${count} tkns`;
+                if (node && revision === _tokenCalcRevision && getCurrentSession()?.id === session.id) node.textContent = `~${count} tkns`;
             } finally {
                 _isTokenCalculating = false;
-                if (_pendingTokenCalc) { _pendingTokenCalc = false; runCalc(); }
+                if (_pendingTokenCalc) { _pendingTokenCalc = false; updateMsgCount(getCurrentSession()); }
             }
         };
         runCalc();
@@ -1395,7 +2161,7 @@ export function updateDepthSlidersMax() {
     const ctx = SillyTavern.getContext();
     const chat = ctx.chat || window.chat ||[];
     const maxVal = Math.max(1, chat.length);
-    
+
     if (state.lastChatLen === -1) {
         state.lastChatLen = maxVal;
     }
@@ -1525,7 +2291,7 @@ export function _applyHighlightsInRoot(root) {
     while ((n = walker.nextNode())) textNodes.push(n);
 
     const newMarks = [];
-    
+
     try {
         for (const node of textNodes) {
             const text = node.nodeValue;
@@ -1640,7 +2406,7 @@ export function openChatPicker() {
     _pickerLastIdx = -1;
     renderPickerMessages();
     overlay.style.display = 'flex';
-    if (uiWinMod) uiWinMod.bringWindowToFront();
+    if (uiWinMod) uiWinMod.bringWindowToFront(overlay);
 }
 
 export function closeChatPicker() {
@@ -1717,6 +2483,16 @@ export function renderPickerMessages() {
 
         row.appendChild(cb);
         row.appendChild(infoCol);
+        const pin=document.createElement('button');
+        pin.type='button'; pin.className='scp-action-btn scp-picker-pin'; pin.dataset.index=String(idx);
+        syncPinButton(pin, !!roleplayContextPin(msg));
+        pin.addEventListener('click',event=>{
+            event.stopPropagation();
+            const pinned=toggleRoleplayPin(idx);
+            syncPinButton(pin, !!pinned);
+            toastr.success(pinned ? 'Message pinned to Copilot context.' : 'Message unpinned.');
+        });
+        row.appendChild(pin);
 
         row.addEventListener('click', e => {
             const curIdx = parseInt(row.dataset.idx);
@@ -1887,25 +2663,34 @@ export function showGenerationError(err) {
 // ─── Chat Events (SillyTavern) ──────────────────────────────────────────────
 
 export async function onChatChanged() {
-    if (state.generating) {
-        state.abortController?.abort();
-        state.generating = false;
-        setGeneratingState(false);
+    closeChangeJournal();
+    if (!isBucketForCurrentChat()) renderSession(null);
+    // CHAT_CHANGED also fires for the chat that is already open: only a real chat switch aborts generation.
+    if (state.generating && !isBucketForCurrentChat()) {
+        const owner = state.generationOwner, controller = state.abortController;
+        controller?.abort();
+        if (state.generationOwner === owner) {
+            if (state.abortController === controller) state.abortController = null;
+            state.generating = false;
+            state.generationOwner = null;
+            cancelStreamRender();
+            setGeneratingState(false);
+        }
     }
     state.lastChatLen = -1;
-    
+
     // clean cache
     if (uiWdgMod) uiWdgMod.closeFavoritesPanel();
-    
+
     const badge = document.getElementById('scp-char-badge');
     if (badge) {
         const ctx = SillyTavern.getContext(); const char = ctx.characters?.[ctx.characterId];
         if (char) { badge.textContent = char.name; badge.style.display = ''; }
         else { badge.style.display = 'none'; }
     }
-    
+
     await initChatBucket();
-    
+
     if (uiSetMod) {
         uiSetMod.autoLoadBoundProfile();
         uiSetMod.updateSessionOverrideIndicator();
@@ -1916,7 +2701,7 @@ export async function onChatChanged() {
     if (uiWdgMod) {
         uiWdgMod.renderQuickPromptsBar();
     }
-    
+
     updateDepthSlidersMax();
     updatePickBtnState();
 }
@@ -1929,19 +2714,19 @@ export function toggleSearchWholeWord() {
 
 export function setupDepthClickEdit() {
     const valEl = document.getElementById('scp-depth-val'); if (!valEl) return;
-    
+
     const newEl = valEl.cloneNode(true);
     valEl.replaceWith(newEl);
-    
+
     newEl.addEventListener('click', () => {
         const cur = getSettings().contextDepth;
         const input = document.createElement('input');
         input.type = 'number'; input.className = 'scp-depth-input';
         input.value = cur; input.min = 0;
-        
-        newEl.replaceWith(input); 
+
+        newEl.replaceWith(input);
         input.focus(); input.select();
-        
+
         let isCommitted = false;
         const commit = () => {
             if (isCommitted || !input.parentNode) return;
@@ -1949,25 +2734,25 @@ export function setupDepthClickEdit() {
 
             const val = Math.max(0, parseInt(input.value) || 0);
             getSettings().contextDepth = val; saveSettings();
-            
+
             updateDepthSlidersMax();
             import('./ui-settings.js').then(m => m.syncOverlayUI('contextDepth', val));
-            
+
             const span = document.createElement('span');
             span.className = 'scp-depth-val scp-depth-clickable'; span.id = 'scp-depth-val';
             span.title = 'Click to enter exact value'; span.textContent = val;
-            
+
             input.parentNode.replaceChild(span, input);
             setupDepthClickEdit();
-            
+
             const slider = document.getElementById('scp-depth-slider');
             if (slider) { slider.value = val; }
             updateMsgCount(getCurrentSession());
         };
         input.addEventListener('blur', commit);
-        input.addEventListener('keydown', e => { 
-            if (e.key === 'Enter') { e.preventDefault(); commit(); } 
-            if (e.key === 'Escape') { e.preventDefault(); commit(); } 
+        input.addEventListener('keydown', e => {
+            if (e.key === 'Enter') { e.preventDefault(); commit(); }
+            if (e.key === 'Escape') { e.preventDefault(); commit(); }
         });
     });
 }
@@ -1990,19 +2775,19 @@ export function setupSearchHotkey() {
     _searchHotkeyHandler = e => {
         if (e.key.toLowerCase() !== key) return;
         if (needAlt !== e.altKey || needCtrl !== e.ctrlKey || needShift !== e.shiftKey || needMeta !== e.metaKey) return;
-        
+
         if (!state.copilotActive) return;
-        
+
         const win = document.getElementById('scp-window');
         if (!win || win.style.display === 'none') return;
-        
-        const overlays = ['scp-lb-overlay', 'scp-settings-overlay', 'scp-picker-overlay', 'scp-diff-modal', 'scp-changelog-modal'];
+
+        const overlays = ['scp-pm-modal', 'scp-journal-modal', 'scp-storage-modal', 'scp-lb-overlay', 'scp-settings-overlay', 'scp-picker-overlay', 'scp-diff-modal', 'scp-changelog-modal'];
         for (const id of overlays) {
             const el = document.getElementById(id);
             if (el && el.style.display !== 'none' && el.style.display !== '') return;
         }
         if (document.querySelector('.scp-dialog-overlay.visible')) return;
-        
+
         e.preventDefault();
         e.stopPropagation();
         if (state.searchOpen) { document.getElementById('scp-search-input')?.focus(); }

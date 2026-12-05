@@ -1,29 +1,52 @@
 <div id="scp-settings-overlay" class="scp-settings-overlay" style="display:none">
   <div class="scp-settings-panel">
 
-    <div class="scp-sp-header" style="flex-direction: column; align-items: stretch; gap: 8px;">
-      <div style="display: flex; justify-content: space-between; align-items: center;">
+    <div class="scp-sp-header">
+      <div class="scp-sp-header-top">
         <div class="scp-sp-header-left">
-          <span style="color:var(--scp-accent);display:flex">${I.gear}</span>
+          <span class="scp-sp-header-icon" aria-hidden="true">${I.gear}</span>
           <span class="scp-sp-title">Settings</span>
         </div>
         <div class="scp-sp-header-right">
-          <button class="scp-hbtn scp-hbtn-close" id="scp-sp-close">${I.x}</button>
+          <div class="scp-sp-search-wrap">
+            <span class="scp-sp-search-icon" aria-hidden="true">${I.search}</span>
+            <input type="search" id="scp-sp-search" class="scp-sp-search-input" placeholder="Search settings..." aria-label="Search settings" autocomplete="off">
+            <button type="button" id="scp-sp-search-clear" class="scp-sp-search-clear" title="Clear search" aria-label="Clear search" hidden>${I.x}</button>
+          </div>
+          <button type="button" class="scp-sp-close-btn" id="scp-sp-close" title="Close settings" aria-label="Close settings">${I.x}</button>
         </div>
       </div>
-      <div class="scp-sp-tabs" style="justify-content: center; width: 100%;">
-        <button class="scp-sp-tab active" data-sptab="global">Global</button>
-        <button class="scp-sp-tab" data-sptab="prompts">Quick Prompts</button>
-        <button class="scp-sp-tab" data-sptab="session">
-          Session
+      <div class="scp-sp-tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" class="scp-sp-tab active" role="tab" aria-selected="true" data-sptab="global">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>Global</span>
+        </button>
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="prompts">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Quick Prompts</span>
+        </button>
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="session">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Session</span>
           <span class="scp-sp-override-dot" id="scp-sp-override-dot" style="display:none" title="Session overrides active"></span>
         </button>
-        <button class="scp-sp-tab" data-sptab="memory">
-          Memory
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="memory">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.54"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.54"/></svg>
+          <span>Memory</span>
           <span class="scp-sp-memory-dot" id="scp-sp-memory-dot" style="display:none" title="Memory active"></span>
         </button>
-        <button class="scp-sp-tab" data-sptab="tools">Tools</button>
-        <button class="scp-sp-tab" data-sptab="stats">Stats</button>
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="tools">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+          <span>Tools</span>
+        </button>
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="stats">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          <span>Stats</span>
+        </button>
+        <button type="button" class="scp-sp-tab" role="tab" aria-selected="false" data-sptab="about">
+          <svg class="scp-sp-tab-icon" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+          <span>About</span>
+        </button>
       </div>
     </div>
 
@@ -40,6 +63,7 @@
           <label class="scp-sp-check" title="Disables heavy visual effects like blur, advanced shadows, and 3D animations to save CPU on low-end devices."><input type="checkbox" id="scp-sp-perf-mode"><span>Low Performance Mode (Save CPU)</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-changelog-auto"><span>Show changelog on update</span></label>
           <button class="scp-action-btn" id="scp-sp-open-changelog" style="margin-top:4px;align-self:flex-start">${I.starFill}<span>What's New</span></button>
+          <button type="button" class="scp-action-btn scp-start-tutorial" style="margin-top:4px;align-self:flex-start"><i class="fa-solid fa-compass"></i><span>Start tutorial</span></button>
           <div class="scp-sp-field" style="margin-top:8px">
             <label class="scp-sp-label">Window Opacity</label>
             <div class="scp-sp-row">
@@ -59,7 +83,11 @@
             <label class="scp-sp-check" style="flex:0 0 120px"><input type="checkbox" id="scp-sp-search-hotkey-enabled"><span>Chat Search</span></label>
             <input type="text" class="scp-sp-input" id="scp-sp-search-hotkey" placeholder="Ctrl+F" style="flex:1">
           </div>
-          <div class="scp-sp-row" style="gap:8px">
+          <div class="scp-sp-row" style="gap:8px;margin-bottom:6px">
+            <label class="scp-sp-check" style="flex:0 0 120px"><input type="checkbox" id="scp-sp-palette-hotkey-enabled"><span>Command Palette</span></label>
+            <input type="text" class="scp-sp-input" id="scp-sp-palette-hotkey" placeholder="Alt+Shift+P" style="flex:1">
+        </div>
+        <div class="scp-sp-row" style="gap:8px">
             <label class="scp-sp-check" style="flex:0 0 120px"><input type="checkbox" id="scp-sp-ghost-hotkey-enabled"><span>Ghost Mode</span></label>
             <input type="text" class="scp-sp-input" id="scp-sp-ghost-hotkey" placeholder="Alt+Shift+G" style="flex:1">
           </div>
@@ -142,11 +170,17 @@
 
         <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-box-archive"></i> Context Payload</div>
-          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-sysprompt"><span>Include ST System Prompt</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-persona"><span>Include User Persona</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-auto-expand-macros"><span>Auto-expand macros in user input</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-hidden-msgs"><span>Include hidden messages in context</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-alt-swipes"><span>Include alternate swipes of the last message</span></label>
+          <div class="scp-sp-field" id="scp-sp-context-acknowledgement" style="margin-top:8px">
+            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-context-ack-enabled"><span>Send a context acknowledgement</span></label>
+            <label class="scp-sp-label" for="scp-sp-context-ack-text">Acknowledgement text</label>
+            <textarea class="scp-sp-textarea" id="scp-sp-context-ack-text" rows="2" aria-describedby="scp-sp-context-ack-hint"></textarea>
+            <div class="scp-sp-hint" id="scp-sp-context-ack-hint">Sent as an assistant message after roleplay context. Leave blank to omit it. Global settings can be saved in a configuration profile.</div>
+            <button type="button" class="scp-action-btn" id="scp-sp-reset-context-ack">${I.refresh}<span>Restore default text</span></button>
+          </div>
           <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column;gap:5px">
             <div class="scp-sp-label" style="margin-bottom:2px">Character fields sent to AI context</div>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-tags"><span>Tags</span></label>
@@ -156,6 +190,7 @@
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-first-mes"><span>First Message</span></label>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-mes-example"><span>Example Dialogue</span></label>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-authors-note"><span>Author's Note</span></label>
+            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-creator-notes"><span>Creator's Notes</span></label>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-system-prompt"><span>Main Prompt Override</span></label>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-post-history"><span>Post-History Instructions</span></label>
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-alt-greetings"><span>Alternate Greetings <span class="scp-sp-hint">(off by default — can be large)</span></span></label>
@@ -194,7 +229,7 @@
           <div class="scp-sp-group-title"><i class="fa-solid fa-user-pen"></i> Character Card AI Edits</div>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-char-edit-enabled"><span>Enable AI character card editing</span></label>
           <div class="scp-sp-field" style="margin-top:6px">
-            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: {{char_edit_fields}}, {{char_edit_format}}, {{char_create_format}}</span></label>
+            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: &#123;&#123;char_edit_fields&#125;&#125;, &#123;&#123;char_edit_format&#125;&#125;, &#123;&#123;char_create_format&#125;&#125;</span></label>
             <textarea class="scp-sp-textarea" id="scp-sp-char-edit-prompt" rows="5" style="font-family:monospace;font-size:11px"></textarea>
             <button class="scp-action-btn" id="scp-sp-reset-char-edit-prompt" style="margin-top:4px">${I.refresh}<span>Reset to Default</span></button>
           </div>
@@ -213,7 +248,7 @@
             <input type="number" class="scp-sp-input" id="scp-sp-lb-copilot-scan-depth" placeholder="6" min="0" max="200">
           </div>
           <div class="scp-sp-field">
-            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: {{lorebook_output}}, {{active_lorebooks}}</span></label>
+            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: &#123;&#123;lorebook_output&#125;&#125;, &#123;&#123;active_lorebooks&#125;&#125;</span></label>
             <textarea class="scp-sp-textarea" id="scp-sp-lb-manage-prompt" rows="4" style="font-family:monospace;font-size:11px"></textarea>
             <button class="scp-action-btn" id="scp-sp-reset-lb-prompt" style="margin-top:4px">${I.refresh}<span>Reset to Default</span></button>
           </div>
@@ -223,21 +258,30 @@
           <div class="scp-sp-group-title"><i class="fa-solid fa-comments"></i> Chat Message AI Edits</div>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-chat-edit-enabled"><span>Enable AI Chat Message Editing</span></label>
           <div class="scp-sp-field" style="margin-top:6px">
-            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: {{chat_edit_format}}, {{active_chat_ids}}</span></label>
+            <label class="scp-sp-label">AI Edit Prompt <span class="scp-sp-hint">macros: &#123;&#123;chat_edit_format&#125;&#125;, &#123;&#123;active_chat_ids&#125;&#125;</span></label>
             <textarea class="scp-sp-textarea" id="scp-sp-chat-edit-prompt" rows="5" style="font-family:monospace;font-size:11px"></textarea>
             <button class="scp-action-btn" id="scp-sp-reset-chat-edit-prompt" style="margin-top:4px">${I.refresh}<span>Reset to Default</span></button>
           </div>
         </div>
 
         <div class="scp-sp-group">
+          <div class="scp-sp-group-title"><i class="fa-solid fa-layer-group"></i> Prompt Manager</div>
+          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-import-default"><span>Include SillyTavern preset prompts in Copilot context</span></label>
+          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-native-proposals"><span>Enable AI prompt editing</span></label>
+          <label class="scp-sp-label" for="scp-sp-proposal-guidance">Prompt editing instructions <span class="scp-sp-hint">macros: &#123;&#123;active_prompts_names&#125;&#125;, &#123;&#123;prompt_edit_format&#125;&#125;</span></label>
+          <textarea id="scp-sp-proposal-guidance" rows="10" class="scp-sp-textarea"></textarea>
+          <button type="button" class="scp-action-btn" id="scp-sp-reset-prompt-editing">Reset to Default</button>
+        </div>
+
+        <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-ellipsis"></i> Other</div>
-          
+
           <!-- Background -->
           <div class="scp-sp-group">
             <div class="scp-sp-group-title"><i class="fa-solid fa-image"></i> Window Background</div>
             <div id="scp-sp-bg-settings"></div>
           </div>
-          
+
           <!-- Context Message Picker -->
           <div class="scp-sp-label" style="margin-bottom:4px;color:var(--scp-text)">Context Message Picker</div>
           <div class="scp-sp-field">
@@ -249,7 +293,7 @@
             <input type="number" class="scp-sp-input" id="scp-sp-picker-last-lines" min="0" max="20" placeholder="0">
           </div>
           <div style="height:1px;background:rgba(255,255,255,0.06);margin:8px 0"></div>
-          
+
           <!-- File Attachments -->
           <div class="scp-sp-label" style="margin-bottom:4px;color:var(--scp-text)">File Attachments</div>
           <div class="scp-sp-field">
@@ -269,6 +313,7 @@
           <div class="scp-sp-group-title" style="color:var(--scp-danger)"><i class="fa-solid fa-triangle-exclamation"></i> Danger Zone</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="scp-action-btn scp-sp-danger-btn" id="scp-sp-clear-sessions" style="flex:1">${I.trash}<span>Clear All Sessions</span></button>
+            <button class="scp-action-btn" id="scp-sp-cleanup-files" style="flex:1" title="Find and delete leftover empty Copilot session files in user/files"><i class="fa-solid fa-trash-can-arrow-up"></i><span>Clean Up Files</span></button>
             <button class="scp-action-btn" id="scp-sp-download-debug" style="flex:1" title="Download full debug log as text file"><i class="fa-solid fa-bug"></i><span>Download Debug Log</span></button>
           </div>
         </div>
@@ -365,16 +410,24 @@
         <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-box-archive"></i> Context Payload</div>
           <div class="scp-sp-ov-check-row">
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-include-sysprompt"><span>Include ST System Prompt</span></label>
-            <button class="scp-sp-ov-clear" data-ovkey="includeSystemPrompt" title="Clear override" disabled>↺</button>
-          </div>
-          <div class="scp-sp-ov-check-row">
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-include-persona"><span>Include User Persona</span></label>
             <button class="scp-sp-ov-clear" data-ovkey="includeUserPersonality" title="Clear override" disabled>↺</button>
           </div>
           <div class="scp-sp-ov-check-row">
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-include-alt-swipes"><span>Include alternate swipes of last message</span></label>
             <button class="scp-sp-ov-clear" data-ovkey="includeAlternateSwipes" title="Clear override" disabled>↺</button>
+          </div>
+          <div class="scp-sp-field" style="margin-top:8px">
+            <div class="scp-sp-ov-check-row">
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-context-ack-enabled"><span>Send a context acknowledgement</span></label>
+              <button type="button" class="scp-sp-ov-clear" data-ovkey="contextAcknowledgementEnabled" title="Use global setting" aria-label="Use global acknowledgement toggle" disabled>↺</button>
+            </div>
+            <div class="scp-sp-ov-label-row">
+              <label class="scp-sp-ov-label scp-sp-label" for="scp-sp-ov-context-ack-text" data-ovkey="contextAcknowledgementText">Acknowledgement text</label>
+              <button type="button" class="scp-sp-ov-clear" data-ovkey="contextAcknowledgementText" title="Use global text" aria-label="Use global acknowledgement text" disabled>↺</button>
+            </div>
+            <textarea class="scp-sp-textarea" id="scp-sp-ov-context-ack-text" rows="2" aria-describedby="scp-sp-ov-context-ack-hint"></textarea>
+            <div class="scp-sp-hint" id="scp-sp-ov-context-ack-hint">A blank override omits the acknowledgement for this session. Use the reset arrow to restore the global text.</div>
           </div>
           <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06)">
             <div class="scp-sp-label" style="margin-bottom:5px">Character fields <span class="scp-sp-hint">(override global)</span></div>
@@ -405,6 +458,10 @@
             <div class="scp-sp-ov-check-row">
               <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-authors-note"><span>Author's Note</span></label>
               <button class="scp-sp-ov-clear" data-ovkey="charField_authors_note" title="Clear override" disabled>↺</button>
+            </div>
+            <div class="scp-sp-ov-check-row">
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-creator-notes"><span>Creator's Notes</span></label>
+              <button class="scp-sp-ov-clear" data-ovkey="charField_creator_notes" title="Clear override" aria-label="Use global Creator's Notes setting" disabled>↺</button>
             </div>
             <div class="scp-sp-ov-check-row">
               <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-system-prompt"><span>Main Prompt Override</span></label>
@@ -467,7 +524,7 @@
 
         <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-user-pen"></i> AI Edits (Prompts)</div>
-          
+
           <!-- Char Edit -->
           <div class="scp-sp-ov-check-row">
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-char-edit-enabled"><span>Character AI Edits</span></label>
@@ -519,6 +576,26 @@
           <textarea class="scp-sp-textarea" id="scp-sp-ov-chat-edit-prompt" rows="3" placeholder="Use global..."></textarea>
         </div>
 
+        <div class="scp-sp-group">
+          <div class="scp-sp-group-title"><i class="fa-solid fa-layer-group"></i> Prompt Manager</div>
+          <div class="scp-sp-ov-check-row">
+            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-import-default"><span>Include SillyTavern preset prompts in Copilot context</span></label>
+            <button class="scp-sp-ov-clear" data-ovkey="includeSystemPrompt" title="Clear override" disabled>↺</button>
+          </div>
+          <div class="scp-sp-ov-check-row">
+            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-native-proposals"><span>Enable AI prompt editing</span></label>
+            <button class="scp-sp-ov-clear" data-ovkey="nativePromptProposals" title="Clear override" disabled>↺</button>
+          </div>
+          <div class="scp-sp-ov-label-row" style="margin-top:4px">
+            <label class="scp-sp-ov-label scp-sp-label" data-ovkey="promptProposalGuidance" for="scp-sp-ov-proposal-guidance">Prompt editing instructions</label>
+            <button class="scp-sp-ov-clear" data-ovkey="promptProposalGuidance" title="Clear override" disabled>↺</button>
+          </div>
+          <div id="scp-sp-ov-prompt-edit-preset-manager" style="margin-bottom:8px"></div>
+          <textarea class="scp-sp-textarea" id="scp-sp-ov-proposal-guidance" rows="4" placeholder="Use global..."></textarea>
+          <div style="margin-top:8px">
+          </div>
+        </div>
+
       </div>
 
       <!-- ══ STATS TAB ══ -->
@@ -531,10 +608,12 @@
         <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-brain"></i> Memory Settings</div>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-memory-enabled"><span>Enable persistent memory</span></label>
+<label class="scp-sp-check"><input id="scp-sp-memory-approval" type="checkbox"><span>Require Memory Approval</span></label>
+          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-memory-inject"><span>Inject memory into AI context</span></label>
           <label class="scp-sp-check" style="margin-top:4px"><input type="checkbox" id="scp-sp-memory-notify"><span>Show toast notification when memory is saved</span></label>
-          
+
           <div class="scp-sp-field" style="margin-top:8px; border-top:1px solid rgba(255,255,255,.06); padding-top:8px">
-            <label class="scp-sp-label">Memory AI Prompt <span class="scp-sp-hint">macros: {{memory_format}}, {{current_memories}}</span></label>
+            <label class="scp-sp-label">Memory AI Prompt <span class="scp-sp-hint">macros: &#123;&#123;memory_format&#125;&#125;, &#123;&#123;current_memories&#125;&#125;</span></label>
             <textarea class="scp-sp-textarea" id="scp-sp-memory-prompt" rows="5" style="font-family:monospace;font-size:11px"></textarea>
             <button class="scp-action-btn" id="scp-sp-reset-memory-prompt" style="margin-top:4px">${I.refresh}<span>Reset</span></button>
           </div>
@@ -563,14 +642,127 @@
             <input type="number" class="scp-sp-input" id="scp-sp-tools-max-rounds" min="1" max="10" placeholder="5" style="width:64px">
           </div>
           <div class="scp-sp-field">
-            <label class="scp-sp-label">Tools System Prompt <span class="scp-sp-hint">macros: {{tools_list}}, {{tool_call_format}}</span></label>
+            <label class="scp-sp-label">Tools System Prompt <span class="scp-sp-hint">macros: &#123;&#123;tools_list&#125;&#125;, &#123;&#123;tool_call_format&#125;&#125;</span></label>
             <textarea id="scp-sp-tools-prompt" class="scp-sp-textarea scp-sp-textarea-lg" placeholder="Instructions for using tools..."></textarea>
             <button id="scp-sp-tools-reset" class="scp-action-btn" style="margin-top:6px; align-self:flex-start"><i class="fa-solid fa-arrow-rotate-left"></i> Reset to Default</button>
           </div>
         </div>
         <div class="scp-sp-group">
           <div class="scp-sp-group-title"><i class="fa-solid fa-toolbox"></i> Available Tools</div>
-          <div id="scp-sp-tools-list" style="display:flex;flex-direction:column;gap:8px"></div>
+          <div id="scp-sp-tools-list"></div>
+        </div>
+      </div>
+
+
+      <div class="scp-sp-tab-pane scp-about-pane" id="scp-sp-pane-about" style="display:none">
+        <div class="scp-about-stage">
+
+
+          <div class="scp-about-backdrop" aria-hidden="true">
+            <div class="scp-about-art-bg" id="scp-about-art-bg"></div>
+            <div class="scp-about-vignette"></div>
+            <svg class="scp-about-orbits" viewBox="0 0 640 520" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <g class="scp-about-orbit-ring scp-about-orbit-outer">
+                <circle cx="475" cy="240" r="210" stroke="currentColor" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="3 9"/>
+                <circle cx="475" cy="30" r="2.5" fill="currentColor" fill-opacity="0.55"/>
+              </g>
+              <g class="scp-about-orbit-ring scp-about-orbit-inner">
+                <circle cx="475" cy="240" r="144" stroke="currentColor" stroke-opacity="0.18" stroke-width="1"/>
+                <circle cx="331" cy="240" r="2" fill="currentColor" fill-opacity="0.65"/>
+                <circle cx="619" cy="240" r="1.5" fill="currentColor" fill-opacity="0.4"/>
+              </g>
+              <path class="scp-about-star scp-about-star-1" d="M358 76L360.5 82.5L367 85L360.5 87.5L358 94L355.5 87.5L349 85L355.5 82.5Z" fill="currentColor"/>
+              <path class="scp-about-star scp-about-star-2" d="M568 118L569.6 122.4L574 124L569.6 125.6L568 130L566.4 125.6L562 124L566.4 122.4Z" fill="currentColor"/>
+              <path class="scp-about-star scp-about-star-3" d="M412 374L413.4 377.6L417 379L413.4 380.4L412 384L410.6 380.4L407 379L410.6 377.6Z" fill="currentColor"/>
+            </svg>
+            <div class="scp-about-motes">
+              <span class="scp-about-mote" style="--mx:68%;--md:16s;--ml:0s;--ms:3px"></span>
+              <span class="scp-about-mote" style="--mx:79%;--md:21s;--ml:-5s;--ms:2px"></span>
+              <span class="scp-about-mote" style="--mx:88%;--md:18s;--ml:-11s;--ms:2.5px"></span>
+              <span class="scp-about-mote" style="--mx:57%;--md:24s;--ml:-8s;--ms:2px"></span>
+              <span class="scp-about-mote" style="--mx:93%;--md:19s;--ml:-14s;--ms:3px"></span>
+            </div>
+            <div class="scp-about-waifu-layer">
+              <div class="scp-about-waifu-aura"></div>
+              <img id="scp-about-waifu-img" class="scp-about-waifu-img" alt="" draggable="false">
+            </div>
+          </div>
+
+
+          <div class="scp-about-content">
+
+            <header class="scp-about-hero">
+              <div class="scp-about-emblem">
+                <svg class="scp-about-emblem-mark" viewBox="0 0 52 52" fill="none" aria-hidden="true"><defs><radialGradient id="scp-about-orb-fill" cx=".3" cy=".25" r=".8"><stop stop-color="currentColor" stop-opacity=".65"/><stop offset="1" stop-color="currentColor" stop-opacity=".12"/></radialGradient></defs><circle cx="26" cy="26" r="13" fill="url(#scp-about-orb-fill)" stroke="currentColor" stroke-width="1.3"/><ellipse class="scp-emblem-orbit" cx="26" cy="26" rx="23" ry="9" transform="rotate(-30 26 26)"/></svg>
+              </div>
+              <div class="scp-about-hero-text">
+                <div class="scp-about-title-row">
+                  <h2 class="scp-about-title">ST-Copilot</h2>
+                  <span class="scp-about-version" id="scp-about-version">v3.0.0</span>
+                </div>
+                <p class="scp-about-tagline">An extensible, deeply customizable AI companion built for SillyTavern.</p>
+              </div>
+            </header>
+
+
+            <article class="scp-about-letter" id="scp-about-author-text">
+              <div class="scp-about-eyebrow">A note from the creator</div>
+              <div class="scp-about-prose">
+                <p>
+                  Let’s skip the noble origin story. <strong>ST-Copilot</strong> started because I needed a simple ooc chat to tell me what the hell was going on in my own roleplays. I’m a simple creature, my brain drops the plot, the lore, and half the cast, yet keeps a photographic memory of every single spicy detail.
+                </p>
+                <p>
+                   One lazy fix later, things got a little out of hand, and now you’re looking at this. I built it to survive my own mess, and I hope it makes your late-night sessions a little smoother too. Pull up a chair, mess with the settings, and make it yours. Good to have you here
+                </p>
+              </div>
+            </article>
+
+
+
+            <section class="scp-about-support" aria-label="Support development">
+              <div class="scp-about-support-copy">
+                <div class="scp-about-support-title">Support ST-Copilot on Boosty</div>
+                <p class="scp-about-support-desc">
+                  ST-Copilot is crafted independently with care. If it saves you time or brings your worlds to life, a donation on Boosty directly fuels future updates and new features.
+                </p>
+                <div class="scp-about-support-actions">
+
+                  <a id="scp-about-boosty-btn" class="scp-about-boosty-btn" href="https://boosty.to/quren/donate" target="_blank" rel="noopener noreferrer">
+                    <svg class="scp-about-boosty-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M9.92 2.5L6.42 14.37h3.95l-1.93 7.13 9.14-11.24h-4.38L15.72 2.5H9.92z"/>
+                    </svg>
+                    <span>Support on Boosty</span>
+                    <i class="fa-solid fa-arrow-up-right-from-square scp-about-ext-ico" aria-hidden="true"></i>
+                  </a>
+                </div>
+              </div>
+              <div class="scp-about-support-mascot" aria-hidden="true">
+                <img id="scp-about-support-waifu" class="scp-about-support-waifu-img" alt="" draggable="false">
+              </div>
+            </section>
+
+            <section id="scp-about-supporters" class="scp-supporters" aria-label="Supporter leaderboard"></section>
+
+            <footer class="scp-about-footer">
+              <div class="scp-about-links">
+                <a class="scp-about-link scp-about-github-star" title="Support the project with a star on GitHub" href="https://github.com/Supker/ST-Copilot" target="_blank" rel="noopener noreferrer">
+                  <i class="fa-brands fa-github" aria-hidden="true"></i>
+                  <span>Star on GitHub</span><i class="fa-regular fa-star" aria-hidden="true"></i>
+                </a>
+                <button type="button" class="scp-about-link" id="scp-about-changelog-btn">
+                  <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                  <span>What’s New</span>
+                </button>
+                <button type="button" class="scp-about-link scp-start-tutorial"><i class="fa-solid fa-compass" aria-hidden="true"></i><span>Start tutorial</span></button>
+                <span class="scp-about-credit">by QQ-Corporation</span>
+              </div>
+            </footer>
+
+          </div>
+          <button type="button" class="scp-about-pose-btn" id="scp-about-pose-btn" title="Change expression · Delighted" aria-label="Change expression · Delighted">
+            <span id="scp-about-pose-icon" aria-hidden="true"></span>
+            <span id="scp-about-pose-label" class="scp-visually-hidden">Delighted</span>
+          </button>
         </div>
       </div>
 

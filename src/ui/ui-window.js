@@ -3,24 +3,33 @@ import { state } from '../state.js';
 import { THEME_CSS_MAP, THEME_PRESETS, ICON_STORAGE_KEY, WIN_ID, EXT_DISPLAY } from '../constants.js';
 import { scrollToBottom, saveScrollPosition, restoreScrollPosition } from './ui-chat.js';
 
-const SCP_TOP_Z_INDEX = 2147483000;
 const WIN_POS_STORAGE_KEY = 'scp-win-pos';
+const foregroundWindows = new Set();
 
-export function bringWindowToFront() {
+export function bringWindowToFront(target) {
+    for (const node of foregroundWindows) {
+        if (node.parentElement !== document.body || node.style.display === 'none') foregroundWindows.delete(node);
+    }
+    if (target?.parentElement === document.body) {
+        foregroundWindows.add(target);
+        document.body.appendChild(target);
+    }
     const targets = Array.from(document.body.children).filter(el =>
         el.id?.startsWith('scp-') || el.classList?.contains('scp-dialog-overlay')
     );
-    
+
     const getLayer = (el) => {
-        if (el.classList?.contains('scp-dialog-overlay')) return 50;
-        if (el.id?.endsWith('-modal')) return 40;
-        if (el.id?.endsWith('-overlay')) return 30;
-        if (el.id === 'scp-dock-icon') return 20;
-        return 10;
+        if (el.id === 'scp-tutorial') return 'tutorial';
+        if (el.classList?.contains('scp-dialog-overlay')) return 'dialog';
+        if (el.classList?.contains('scp-x-overlay') || foregroundWindows.has(el)) return 'modal';
+        if (el.id?.endsWith('-modal')) return 'modal';
+        if (el.id?.endsWith('-overlay')) return 'overlay';
+        if (el.id === 'scp-dock-icon') return 'dock';
+        return 'window';
     };
 
     for (const el of targets) {
-        el.style.zIndex = String(SCP_TOP_Z_INDEX + getLayer(el));
+        el.style.zIndex = `var(--scp-z-${getLayer(el)})`;
     }
 }
 
@@ -39,41 +48,41 @@ export function makeDraggable(handle, target) {
     let isWobbly = true;
 
     const tick = () => {
-        if (!active && 
+        if (!active &&
             Math.abs(vx) < 0.1 && Math.abs(vy) < 0.1 &&
             Math.abs(vRotX) < 0.1 && Math.abs(vRotY) < 0.1 && Math.abs(vRotZ) < 0.1 &&
             Math.abs(rotX) < 0.1 && Math.abs(rotY) < 0.1 && Math.abs(rotZ) < 0.1 &&
             Math.abs(tx - cx) < 0.5 && Math.abs(ty - cy) < 0.5) {
-            
+
             target.style.transform = '';
             target.style.transformOrigin = '';
             target.style.left = `${Math.max(0, tx)}px`;
             target.style.top = `${Math.max(0, ty)}px`;
             _rafId = null;
-            
+
             vx = vy = 0;
             rotX = rotY = rotZ = skewX = skewY = 0;
             vRotX = vRotY = vRotZ = vSkewX = vSkewY = 0;
-            
+
             saveWindowState(target);
             return;
         }
 
         if (isWobbly) {
-            const tension = 0.28;   
-            const friction = 0.62;  
-            const aTension = 0.18;  
-            const aFriction = 0.72; 
+            const tension = 0.28;
+            const friction = 0.62;
+            const aTension = 0.18;
+            const aFriction = 0.72;
 
             const dx = tx - cx;
             const dy = ty - cy;
-            
+
             vx = (vx + dx * tension) * friction;
             vy = (vy + dy * tension) * friction;
             cx += vx;
             cy += vy;
 
-            const targetRotY = dx * 0.12 + vx * 0.02; 
+            const targetRotY = dx * 0.12 + vx * 0.02;
             const targetRotX = -(dy * 0.12 + vy * 0.02);
             const targetRotZ = (-dx * _anchorY + dy * _anchorX) * 0.05;
             const targetSkewX = -vx * 0.03;
@@ -103,7 +112,7 @@ export function makeDraggable(handle, target) {
 
             target.style.left = `${cx}px`;
             target.style.top = `${cy}px`;
-            
+
             target.style.transformOrigin = `${(_anchorX * 50 + 50)}% ${(_anchorY * 50 + 50)}%`;
             target.style.transform = `perspective(1200px) scale(${scaleStr}) rotateX(${cRotX}deg) rotateY(${cRotY}deg) rotateZ(${cRotZ}deg) skew(${cSkewX}deg, ${cSkewY}deg)`;
         } else {
@@ -122,11 +131,11 @@ export function makeDraggable(handle, target) {
 
     handle.addEventListener('pointerdown', e => {
         if (e.target.closest('.scp-hbtn,.scp-tbtn,select,input,button,.scp-opacity-wrap,.scp-rh,.scp-sess-dropdown,.scp-sess-wrap')) return;
-        
+
         isWobbly = getSettings().wobbleWindow !== false && !getSettings().performanceMode;
 
         if (_rafId && isWobbly) {
-            sl = cx; 
+            sl = cx;
             st = cy;
             const w = target.offsetWidth;
             const h = target.offsetHeight;
@@ -134,25 +143,25 @@ export function makeDraggable(handle, target) {
             _anchorY = (e.clientY - (st + h/2)) / (h/2);
         } else {
             const r = target.getBoundingClientRect();
-            sl = r.left; 
+            sl = r.left;
             st = r.top;
             _anchorX = (e.clientX - (r.left + r.width/2)) / (r.width/2);
             _anchorY = (e.clientY - (r.top + r.height/2)) / (r.height/2);
-            
+
             cx = sl; cy = st;
             vx = vy = 0;
             rotX = rotY = rotZ = skewX = skewY = 0;
             vRotX = vRotY = vRotZ = vSkewX = vSkewY = 0;
         }
 
-        ox = e.clientX; oy = e.clientY; 
+        ox = e.clientX; oy = e.clientY;
         tx = sl; ty = st;
 
         active = true;
         handle.setPointerCapture(e.pointerId);
         target.classList.add('scp-dragging');
         e.preventDefault();
-        
+
         if (!_rafId) _rafId = requestAnimationFrame(tick);
     });
 
@@ -248,13 +257,13 @@ export function makeIconDraggable(iconTarget) {
             Math.abs(vx) < 0.05 && Math.abs(vy) < 0.05 &&
             Math.abs(tx - cx) < 0.5 && Math.abs(ty - cy) < 0.5 &&
             Math.abs(stretch) < 0.005 && Math.abs(vStretch) < 0.005) {
-            
+
             iconTarget.style.transform = '';
             iconTarget.style.left = `${tx}px`;
             iconTarget.style.top = `${ty}px`;
             _rafId = null;
             vx = vy = stretch = vStretch = 0;
-            
+
             localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify({
                 left: iconTarget.style.left,
                 top: iconTarget.style.top,
@@ -263,8 +272,8 @@ export function makeIconDraggable(iconTarget) {
         }
 
         if (isWobbly) {
-            const tension = 0.28;   
-            const friction = 0.62;  
+            const tension = 0.28;
+            const friction = 0.62;
 
             const dx = tx - cx;
             const dy = ty - cy;
@@ -276,7 +285,7 @@ export function makeIconDraggable(iconTarget) {
 
             const speed = Math.sqrt(vx * vx + vy * vy);
             const targetStretch = Math.min(0.35, speed * 0.015);
-            
+
             const sTension = 0.22;
             const sFriction = 0.68;
             const dStretch = targetStretch - stretch;
@@ -303,17 +312,18 @@ export function makeIconDraggable(iconTarget) {
 
     iconTarget.addEventListener('pointerdown', e => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
-        
+
         dragging = false;
         active = true;
-        
+        iconTarget.classList.add('scp-icon-pressed');
+
         const r = iconTarget.getBoundingClientRect();
         offsetX = e.clientX - r.left;
         offsetY = e.clientY - r.top;
-        
+
         startX = r.left;
         startY = r.top;
-        
+
         cx = r.left;
         cy = r.top;
         tx = cx;
@@ -326,47 +336,56 @@ export function makeIconDraggable(iconTarget) {
 
     iconTarget.addEventListener('pointermove', e => {
         if (!iconTarget.hasPointerCapture(e.pointerId)) return;
-        
+
         const rawX = e.clientX - offsetX;
         const rawY = e.clientY - offsetY;
-        
+
         const viewportWidth = window.innerWidth;
         const viewportHeight = window.innerHeight;
-        
+
         tx = Math.max(0, Math.min(viewportWidth - 46, rawX));
         ty = Math.max(0, Math.min(viewportHeight - 46, rawY));
-        
+
         const moveDist = Math.sqrt((tx - startX) * (tx - startX) + (ty - startY) * (ty - startY));
-        if (!dragging && moveDist > 6) {
+        const dragThreshold = e.pointerType === 'touch' ? 10 : 6;
+        if (!dragging && moveDist > dragThreshold) {
             dragging = true;
+            iconTarget.classList.remove('scp-icon-pressed');
             iconTarget.classList.add('scp-icon-dragging');
         }
 
-        if (!_rafId) _rafId = requestAnimationFrame(tick);
+        if (dragging && !_rafId) _rafId = requestAnimationFrame(tick);
     });
+
+    const resetPressState = () => {
+        active = false;
+        iconTarget.classList.remove('scp-icon-pressed', 'scp-icon-dragging');
+        if (!dragging) iconTarget.style.transform = '';
+    };
 
     iconTarget.addEventListener('pointerup', e => {
         if (iconTarget.hasPointerCapture(e.pointerId)) {
             iconTarget.releasePointerCapture(e.pointerId);
         }
-        active = false;
-        iconTarget.classList.remove('scp-icon-dragging');
-        
-        if (dragging) {
-            dragging = false;
-        } else {
+        const wasDragging = dragging;
+        dragging = false;
+        resetPressState();
+        iconTarget.blur?.();
+
+        if (!wasDragging) {
             toggleVisibility();
         }
     });
 
-    iconTarget.addEventListener('pointercancel', e => {
-        if (iconTarget.hasPointerCapture(e.pointerId)) {
+    const onCancel = e => {
+        if (e.pointerId !== undefined && iconTarget.hasPointerCapture(e.pointerId)) {
             iconTarget.releasePointerCapture(e.pointerId);
         }
         dragging = false;
-        active = false;
-        iconTarget.classList.remove('scp-icon-dragging');
-    });
+        resetPressState();
+    };
+    iconTarget.addEventListener('pointercancel', onCancel);
+    iconTarget.addEventListener('lostpointercapture', onCancel);
 
     iconTarget.style.touchAction = 'none';
 }
@@ -374,35 +393,38 @@ export function makeIconDraggable(iconTarget) {
 export function saveWindowState(windowEl) {
     if (!windowEl) return;
     const r = windowEl.getBoundingClientRect();
-    try { 
-        localStorage.setItem(WIN_POS_STORAGE_KEY, JSON.stringify({ 
-            x: r.left, y: r.top, w: r.width, h: r.height 
-        })); 
+    try {
+        localStorage.setItem(WIN_POS_STORAGE_KEY, JSON.stringify({
+            x: r.left, y: r.top, w: r.width, h: r.height
+        }));
     } catch(_) {}
 }
 
 export function applyCustomTheme(theme) {
     if (!theme) return;
-    
+    document.body?.classList?.toggle('scp-perf-mode', !!getSettings().performanceMode);
+
     // Lazy get elements just to be safe
     const windowEl = document.getElementById(WIN_ID);
     const iconEl = document.getElementById('scp-dock-icon');
     const targets = [
-        windowEl, 
-        iconEl, 
-        document.getElementById('scp-lb-overlay'), 
+        windowEl,
+        iconEl,
+        document.getElementById('scp-lb-overlay'),
         document.getElementById('scp-char-overlay'),
-        document.getElementById('scp-diff-modal'), 
-        document.getElementById('scp-settings-overlay'), 
-        document.getElementById('scp-picker-overlay')
+        document.getElementById('scp-diff-modal'),
+        ...['scp-pm-modal', 'scp-journal-modal', 'scp-storage-modal', 'scp-ctx-modal', 'scp-changelog-modal'].map(id => document.getElementById(id)),
+        document.getElementById('scp-settings-overlay'),
+        document.getElementById('scp-picker-overlay'),
+        ...document.querySelectorAll('.scp-x-overlay'),
     ].filter(Boolean);
     const s = getSettings();
-    
+
     for (const [key, cssVar] of Object.entries(THEME_CSS_MAP)) {
         if (key === 'font' || key === 'fontSize') continue;
         if (theme[key] !== undefined && theme[key] !== '') {
             let val = theme[key];
-            
+
             if (s.performanceMode) {
                 if (key === 'blur') val = 'none';
                 if (key === 'shadow') val = '0 8px 24px rgba(0,0,0,0.85)';
@@ -418,10 +440,10 @@ export function applyCustomTheme(theme) {
     targets.forEach(t => fontVal
         ? t.style.setProperty('--scp-font', fontVal)
         : t.style.removeProperty('--scp-font'));
-        
+
     let fontSizeVal = (theme.fontSize || '').trim();
     if (/^\d+$/.test(fontSizeVal)) fontSizeVal += 'px';
-    
+
     targets.forEach(t => {
         if (fontSizeVal) {
             t.style.setProperty('--scp-font-size', fontSizeVal);
@@ -442,7 +464,7 @@ export function applyWindowBackground() {
 
     windowEl.style.removeProperty('--scp-bg-image');
     windowEl.classList.remove('scp-has-bg');
-    
+
     let mediaEl = document.getElementById('scp-bg-media');
 
     if (bgId === 'none' || !s.customBackgrounds || !s.customBackgrounds[bgId]) {
@@ -466,9 +488,9 @@ export function applyWindowBackground() {
         mediaEl = document.createElement(isVideo ? 'video' : 'img');
         mediaEl.id = 'scp-bg-media';
         if (isVideo) {
-            mediaEl.autoplay = true; 
-            mediaEl.loop = true; 
-            mediaEl.muted = true; 
+            mediaEl.autoplay = true;
+            mediaEl.loop = true;
+            mediaEl.muted = true;
             mediaEl.playsInline = true;
         }
         windowEl.insertBefore(mediaEl, windowEl.firstChild);
@@ -476,7 +498,7 @@ export function applyWindowBackground() {
 
     mediaEl.className = `scp-bg-media bg-${fit}`;
     if (mediaEl.src !== bg.dataUrl) mediaEl.src = bg.dataUrl;
-    
+
     windowEl.style.setProperty('--scp-bg-dim', dim);
     windowEl.classList.add('scp-has-bg');
 }
@@ -522,7 +544,7 @@ export function restoreWindowState(windowEl, iconEl) {
             windowEl.style.right = 'auto';
         }
     }
-    
+
     if (iconEl) {
         const savedIconPos = localStorage.getItem(ICON_STORAGE_KEY);
         let posValid = false;
@@ -546,7 +568,7 @@ export function restoreWindowState(windowEl, iconEl) {
                 localStorage.removeItem(ICON_STORAGE_KEY);
             }
         }
-        
+
         if (!posValid) {
             const defaultRight = isMobile ? 16 : 20;
             const defaultBottom = isMobile ? 120 : 80;
@@ -556,7 +578,7 @@ export function restoreWindowState(windowEl, iconEl) {
             iconEl.style.right = 'auto';
         }
     }
-    
+
     if (isMobile) {
         windowEl.style.width = `${Math.min(w, Math.floor(window.innerWidth * 0.94), 560)}px`;
         windowEl.style.height = `${Math.min(h, Math.floor(window.innerHeight * 0.82), 700)}px`;
@@ -572,12 +594,12 @@ export function restoreWindowState(windowEl, iconEl) {
 export function updateIconVisibility(iconEl) {
     if (!iconEl) return;
     const s = getSettings();
-    
+
     if (!s.enabled) {
         iconEl.style.setProperty('display', 'none', 'important');
         return;
     }
-    
+
     if (s.minimized || s.floatingIconPersistent) {
         iconEl.style.setProperty('display', 'flex', 'important');
     } else {
@@ -651,59 +673,59 @@ export function setupGhostHotkey() {
     document.addEventListener('keydown', _ghostHotkeyHandler);
 }
 
-export function minimize() { 
+export function minimize() {
     saveScrollPosition();
     const windowEl = document.getElementById(WIN_ID);
     const iconEl = document.getElementById('scp-dock-icon');
-    setGhostMode(false); 
-    const s = getSettings(); 
-    s.minimized = true; 
-    if(windowEl) windowEl.style.display = 'none'; 
+    setGhostMode(false);
+    const s = getSettings();
+    s.minimized = true;
+    if(windowEl) windowEl.style.display = 'none';
     state.copilotActive = false;
-    saveSettings(); 
+    saveSettings();
     updateIconVisibility(iconEl);
 }
 
-export function restoreFromMinimize() { 
+export function restoreFromMinimize() {
     const windowEl = document.getElementById(WIN_ID);
     const iconEl = document.getElementById('scp-dock-icon');
-    const s = getSettings(); 
-    s.minimized = false; 
-    if(windowEl) windowEl.style.display = 'flex'; 
+    const s = getSettings();
+    s.minimized = false;
+    if(windowEl) windowEl.style.display = 'flex';
     state.copilotActive = true;
-    saveSettings(); 
+    saveSettings();
     updateIconVisibility(iconEl);
-    restoreScrollPosition(); 
-    bringWindowToFront();
+    restoreScrollPosition();
+    bringWindowToFront(windowEl);
 }
 
-export function hideWindow() { 
+export function hideWindow() {
     saveScrollPosition();
     const windowEl = document.getElementById(WIN_ID);
     const iconEl = document.getElementById('scp-dock-icon');
-    setGhostMode(false); 
-    const s = getSettings(); 
-    s.windowVisible = false; 
-    s.minimized = false; 
-    if(windowEl) windowEl.style.display = 'none'; 
+    setGhostMode(false);
+    const s = getSettings();
+    s.windowVisible = false;
+    s.minimized = false;
+    if(windowEl) windowEl.style.display = 'none';
     state.copilotActive = false;
-    saveSettings(); 
+    saveSettings();
     updateIconVisibility(iconEl);
 }
 
 export function showWindow() {
     const windowEl = document.getElementById(WIN_ID);
     const iconEl = document.getElementById('scp-dock-icon');
-    const s = getSettings(); 
+    const s = getSettings();
     if (!s.enabled) { toastr.warning('ST-Copilot is disabled.', EXT_DISPLAY); return; }
-    s.windowVisible = true; 
+    s.windowVisible = true;
     s.minimized = false;
     if(windowEl) windowEl.style.display = 'flex';
     state.copilotActive = true;
-    saveSettings(); 
+    saveSettings();
     updateIconVisibility(iconEl);
     restoreScrollPosition();
-    bringWindowToFront();
+    bringWindowToFront(windowEl);
 }
 
 export function toggleVisibility() {

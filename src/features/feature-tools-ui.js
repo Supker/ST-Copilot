@@ -1,3 +1,4 @@
+import { openToolReference } from './feature-tool-reference.js';
 import { DEFAULT_TOOLS_PROMPT, TOOL_DEFINITIONS } from '../constants.js';
 import { escHtml } from '../utils/util-dom.js';
 import { _dbgAdd } from '../utils/util-debug.js';
@@ -10,7 +11,7 @@ export function createToolCallEl(tc) {
     item.dataset.toolId = tc.id;
     const def = TOOL_DEFINITIONS.find(d => d.name === tc.name);
     const iconClass = def?.icon || 'fa-screwdriver-wrench';
-    
+
     const isWarning = tc.status === 'warning';
     const statusClass = tc.status === 'running' ? 'running' : tc.status === 'error' ? 'error' : isWarning ? 'warning' : 'done';
     const statusLabel = tc.status === 'running' ? 'Running' : tc.status === 'error' ? 'Error' : isWarning ? 'Unavailable' : 'Done';
@@ -50,7 +51,7 @@ export function postProcessToolCalls(containerEl, toolCalls) {
 
     const allTCs = [...containerEl.querySelectorAll('.scp-inline-tool-call')];
     allTCs.forEach(tc => tc.classList.remove('scp-tc-chain-start','scp-tc-chain-mid','scp-tc-chain-end'));
-    
+
     let i = 0;
     while (i < allTCs.length) {
         let end = i;
@@ -78,17 +79,15 @@ export function setupToolsSettingsUI() {
     const s = getSettings();
     const listEl = document.getElementById('scp-sp-tools-list');
     if (!listEl) return;
-    
+
     const ta = document.getElementById('scp-sp-tools-prompt');
     if (ta) {
-        ta.value = s.toolsSystemPrompt || ''; 
-        ta.addEventListener('input', () => { getSettings().toolsSystemPrompt = ta.value; saveSettings(); });
+        ta.value = s.toolsSystemPrompt || DEFAULT_TOOLS_PROMPT;
+        // Storing the default text would freeze users on it: keep '' (= "use built-in default") instead.
+        ta.addEventListener('input', () => { getSettings().toolsSystemPrompt = ta.value.trim() === DEFAULT_TOOLS_PROMPT.trim() ? '' : ta.value; saveSettings(); });
     }
-    
-    document.getElementById('scp-sp-tools-reset')?.addEventListener('click', () => {
-        getSettings().toolsSystemPrompt = DEFAULT_TOOLS_PROMPT; saveSettings();
-        if (ta) ta.value = DEFAULT_TOOLS_PROMPT;
-    });
+
+
 
     const setC = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
     const setV = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ''; };
@@ -103,30 +102,43 @@ export function setupToolsSettingsUI() {
         getSettings().toolsMaxRounds = parseInt(e.target.value) || 5; saveSettings();
     });
 
-    const streamingOff = s.forceStreaming === 'off';
-
-    listEl.innerHTML = '';
-    for (const tool of TOOL_DEFINITIONS) {
-        const row = document.createElement('div');
-        row.className = 'scp-tool-toggle-row';
-        const isEnabled = s[tool.settingKey] !== false;
-        const isAskUser = tool.id === 'ask_user';
-        const isDisabledByStream = isAskUser && streamingOff;
-        const iconHtml = `<i class="fa-solid ${tool.icon}" style="width:13px;text-align:center;margin-right:4px;opacity:.7"></i>`;
-        row.innerHTML = `<label class="scp-sp-check" style="flex:1${isDisabledByStream ? ';opacity:.45;pointer-events:none' : ''}"><input type="checkbox" id="scp-sp-tool-${tool.id}" ${isEnabled && !isDisabledByStream ? 'checked' : ''} ${isDisabledByStream ? 'disabled' : ''}><span class="scp-tool-toggle-name">${iconHtml}${escHtml(tool.label)}</span></label>`;
-        const descEl = document.createElement('div');
-        descEl.className = 'scp-tool-toggle-desc';
-        descEl.style.cssText = 'font-size:10px;color:var(--scp-text-muted);margin-top:2px;padding-left:20px';
-        descEl.textContent = isDisabledByStream ? '⚠ Unavailable — requires streaming to be enabled (not "Force Off")' : tool.description;
-        if (isDisabledByStream) descEl.style.color = 'var(--scp-danger)';
-        row.appendChild(descEl);
-        if (!isDisabledByStream) {
-            row.querySelector(`#scp-sp-tool-${tool.id}`)?.addEventListener('change', e => {
-                getSettings()[tool.settingKey] = e.target.checked; saveSettings();
-            });
+    listEl.replaceChildren();
+    const toolbar=document.createElement('div');toolbar.className='scp-tools-catalog-toolbar';
+    const search=document.createElement('input');search.type='search';search.className='scp-sp-input';search.placeholder='Find a tool…';search.setAttribute('aria-label','Find an available tool');
+    const count=document.createElement('span');count.className='scp-tools-catalog-count';count.setAttribute('role','status');toolbar.append(search,count);listEl.append(toolbar);
+    const cards=[];
+    const update=()=>{
+        const settings=getSettings(),streamingOff=settings.forceStreaming==='off',query=search.value.toLocaleLowerCase().trim();let visible=0,enabled=0,unavailableCount=0;
+        for(const {tool,row,box,status,description} of cards){
+            const unavailable=tool.id==='ask_user'&&streamingOff;
+            box.disabled=unavailable;box.checked=settings[tool.settingKey]!==false;
+            row.classList.toggle('is-enabled',box.checked);row.classList.toggle('is-unavailable',unavailable);
+            status.textContent=unavailable?'Needs streaming':box.checked?'Enabled':'Disabled';
+            description.textContent=unavailable?'Enable streaming to let Copilot pause and ask you a question.':tool.description;
+            row.hidden=!!query&&!(tool.label+' '+tool.description).toLocaleLowerCase().includes(query);
+            if(!row.hidden)visible++;if(box.checked)enabled++;if(unavailable&&box.checked)unavailableCount++;
         }
-        listEl.appendChild(row);
+        count.textContent=enabled+' / '+TOOL_DEFINITIONS.length+' enabled'+(unavailableCount?' � '+unavailableCount+' needs streaming':'')+(query?' · '+visible+' found':'');
+    };
+    for (const tool of TOOL_DEFINITIONS) {
+        const row=document.createElement('div');row.className='scp-tool-toggle-row scp-tool-card';
+        row.innerHTML='<span class="scp-tool-card-icon" aria-hidden="true"><i class="fa-solid '+tool.icon+'"></i></span><span class="scp-tool-card-content"><span class="scp-tool-toggle-name">'+escHtml(tool.label)+'</span><span class="scp-tool-toggle-desc"></span><span class="scp-tool-card-status"></span></span><span class="scp-tool-card-switch"><input type="checkbox" id="scp-sp-tool-'+tool.id+'" aria-label="'+escHtml(tool.label)+'"><span aria-hidden="true"></span></span>';
+        const box=row.querySelector('input'),status=row.querySelector('.scp-tool-card-status'),description=row.querySelector('.scp-tool-toggle-desc');
+        box.addEventListener('change',()=>{getSettings()[tool.settingKey]=box.checked;saveSettings();update();});
+        const details = document.createElement('button');
+        details.type = 'button'; details.className = 'scp-action-btn scp-tool-reference-btn';
+        details.title = 'View sent parameters and returned fields'; details.setAttribute('aria-label', tool.label + ' · View parameters');
+        details.innerHTML = '<i class="fa-solid fa-code" aria-hidden="true"></i><span>Parameters</span>';
+        details.addEventListener('click', event => { event.stopPropagation(); openToolReference(tool.name); });
+        const actions = document.createElement('div'); actions.className = 'scp-tool-card-actions';
+        actions.append(row.querySelector('.scp-tool-card-switch'), details);
+        row.append(actions);
+        row.querySelector('.scp-tool-card-content').addEventListener('click', () => { if (!box.disabled) { box.checked = !box.checked; box.dispatchEvent(new Event('change', { bubbles: true })); } });
+        cards.push({tool,row,box,status,description});listEl.append(row);
     }
+    search.addEventListener('input',update);
+    for(const button of document.querySelectorAll('.scp-stream-btn:not(.scp-ov-stream-btn)'))button.addEventListener('click',update);
+    update();
 
     document.getElementById('scp-open-tools-settings')?.addEventListener('click', () => {
         openSettingsPanel();
@@ -137,15 +149,23 @@ export function setupToolsSettingsUI() {
     });
 }
 
-let askUserResolve = null;
-
-export async function executeAskUser(input, msgEl) {
+export async function executeAskUser(input, msgEl, { signal, isCurrent } = {}) {
     const question = input.question || 'Do you have any additional information?';
     const context = input.context || '';
     return new Promise(resolve => {
-        askUserResolve = resolve;
         const wrap = document.createElement('div');
         wrap.className = 'scp-tool-ask-wrap';
+        let settled = false;
+        let staleTimer = null;
+        const settle = answer => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            if (staleTimer !== null) clearInterval(staleTimer);
+            wrap.remove();
+            resolve(answer);
+        };
+        const onAbort = () => settle(null);
         if (context) {
             const ctx = document.createElement('div');
             ctx.style.cssText = 'font-size:10px;color:var(--scp-text-muted);margin-bottom:6px;font-style:italic';
@@ -170,9 +190,7 @@ export async function executeAskUser(input, msgEl) {
 
             _dbgAdd('ASK_USER_SUBMIT', { question, answer });
 
-            wrap.remove();
-            resolve(answer);
-            askUserResolve = null;
+            settle(answer);
         });
         inp.addEventListener('keydown', e => {
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); btn.click(); }
@@ -180,6 +198,16 @@ export async function executeAskUser(input, msgEl) {
         wrap.appendChild(btn);
         const body = msgEl?.querySelector('.scp-msg-body');
         if (body) body.appendChild(wrap);
+        if (signal?.aborted) { settle(null); return; }
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (isCurrent || 'isConnected' in wrap) {
+            const stale = () => {
+                if ((isCurrent && !isCurrent()) || wrap.isConnected === false) settle(null);
+            };
+            stale();
+            if (!settled) staleTimer = setInterval(stale, 250);
+        }
+        if (settled) return;
         inp.focus();
     });
 }

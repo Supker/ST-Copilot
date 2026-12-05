@@ -37,8 +37,14 @@
                         <button id="scp-open-window" class="menu_button interactable" style="flex:1">
                             <i class="fa-solid fa-robot"></i> Open Copilot
                         </button>
+                        <button type="button" class="menu_button interactable scp-start-tutorial" style="flex:1">
+                            <i class="fa-solid fa-compass"></i> Start tutorial
+                        </button>
                         <button id="scp-clear-sessions" class="menu_button interactable" style="flex:1">
                             <i class="fa-solid fa-broom"></i> Clear Sessions
+                        </button>
+                        <button id="scp-cleanup-files" class="menu_button interactable" style="flex:1" title="Find and delete leftover empty Copilot session files in user/files">
+                            <i class="fa-solid fa-trash-can-arrow-up"></i> Clean Up Files
                         </button>
                         <button id="scp-download-debug" class="menu_button interactable" style="flex:1" title="Download full debug log as text file">
                             <i class="fa-solid fa-bug"></i> Debug Log
@@ -63,6 +69,10 @@
                                 <span>Chat Search</span>
                             </label>
                             <input id="scp-search-hotkey" type="text" class="text_pole" placeholder="e.g. Ctrl+F" style="margin-top:5px" />
+                        </div>
+                        <div>
+                            <label class="checkbox_label"><input id="scp-palette-hotkey-enabled" type="checkbox" /><span>Command Palette</span></label>
+                            <input id="scp-palette-hotkey" type="text" class="text_pole" placeholder="e.g. Alt+Shift+P" style="margin-top:5px" />
                         </div>
                         <div>
                             <label class="checkbox_label">
@@ -165,7 +175,6 @@
                     </div>
                     <div class="inline-drawer-content">
                         <div style="display:flex; flex-direction:column; gap:4px">
-                            <label class="checkbox_label"><input id="scp-include-sysprompt" type="checkbox" /><span>Include ST System Prompt</span></label>
                             <label class="checkbox_label"><input id="scp-include-persona" type="checkbox" /><span>Include User Persona</span></label>
                             <label class="checkbox_label"><input id="scp-auto-expand-macros" type="checkbox" /><span>Auto-expand macros in user input</span></label>
                             <label class="checkbox_label"><input id="scp-include-hidden-msgs" type="checkbox" /><span>Include hidden messages in context</span></label>
@@ -173,7 +182,7 @@
                         </div>
                         <div style="margin-top:14px; border-top:1px solid rgba(255,255,255,.06); padding-top:12px; display:flex; flex-direction:column; gap:4px">
                             <b style="font-size:12px; margin-bottom:2px">Character fields sent to AI context:</b>
-                            <label style="font-size:11px; color:#888; display:block; margin-bottom:4px">Controls what card data the AI receives, and populates <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">{{char_edit_fields}}</code> macro.</label>
+                            <label style="font-size:11px; color:#888; display:block; margin-bottom:4px">Controls what card data the AI receives, and populates <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;char_edit_fields&#125;&#125;</code> macro.</label>
                             <label class="checkbox_label"><input id="scp-ce-tags" type="checkbox" /><span>Tags</span></label>
                             <label class="checkbox_label"><input id="scp-ce-description" type="checkbox" /><span>Description</span></label>
                             <label class="checkbox_label"><input id="scp-ce-personality" type="checkbox" /><span>Personality</span></label>
@@ -181,6 +190,7 @@
                             <label class="checkbox_label"><input id="scp-ce-first-mes" type="checkbox" /><span>First Message</span></label>
                             <label class="checkbox_label"><input id="scp-ce-mes-example" type="checkbox" /><span>Example Dialogue</span></label>
                             <label class="checkbox_label"><input id="scp-ce-authors-note" type="checkbox" /><span>Author's Note</span></label>
+                            <label class="checkbox_label"><input id="scp-ce-creator-notes" type="checkbox" /><span>Creator's Notes</span></label>
                             <label class="checkbox_label"><input id="scp-ce-system-prompt" type="checkbox" /><span>Main Prompt Override</span></label>
                             <label class="checkbox_label"><input id="scp-ce-post-history" type="checkbox" /><span>Post-History Instructions</span></label>
                             <label class="checkbox_label"><input id="scp-ce-alt-greetings" type="checkbox" /><span>Alternate Greetings <span style="font-size:10px;opacity:.6">(off by default)</span></span></label>
@@ -233,6 +243,7 @@
                         <b><i class="fa-solid fa-user-pen" style="margin-right:6px"></i>Character Card AI Edits</b>
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
+
                     <div class="inline-drawer-content">
                         <label class="checkbox_label">
                             <input id="scp-char-edit-enabled" type="checkbox" />
@@ -241,7 +252,7 @@
                         <div style="margin-top:10px">
                             <label style="font-size:11px; color:#888; display:block; margin-bottom:4px">
                                 AI Edit Prompt
-                                <span style="font-size:10px; opacity:.65"> — macros: <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">{{char_edit_fields}}, {{char_edit_format}}, {{char_create_format}}</code></span>
+                                <span style="font-size:10px; opacity:.65"> — macros: <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;char_edit_fields&#125;&#125;, &#123;&#123;char_edit_format&#125;&#125;, &#123;&#123;char_create_format&#125;&#125;</code></span>
                             </label>
                             <textarea id="scp-char-edit-prompt" class="text_pole autoSetHeight" rows="5" style="font-size:12px; margin-top:4px; font-family:monospace"></textarea>
                             <button id="scp-reset-char-edit-prompt" class="menu_button interactable" style="margin-top:6px; align-self:flex-start">
@@ -270,7 +281,7 @@
                         </div>
                         <label style="font-size:11px; color:#888; display:block; margin-bottom:4px">
                             AI Edit Prompt
-                            <span style="font-size:10px; opacity:.65"> — macros <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">{{lorebook_output}}, {{active_lorebooks}}</code></span>
+                            <span style="font-size:10px; opacity:.65"> — macros <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;lorebook_output&#125;&#125;, &#123;&#123;active_lorebooks&#125;&#125;</code></span>
                         </label>
                         <textarea id="scp-lb-manage-prompt" class="text_pole autoSetHeight" rows="5" style="font-size:12px; margin-top:4px; font-family:monospace"></textarea>
                         <button id="scp-reset-lb-prompt" class="menu_button interactable" style="margin-top:6px; align-self:flex-start">
@@ -299,12 +310,27 @@
                         </label>
                         <label style="font-size:11px; color:#888; display:block; margin:10px 0 4px">
                             AI Edit Prompt
-                            <span style="font-size:10px; opacity:.65"> — macros: <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">{{chat_edit_format}}, {{active_chat_ids}}</code></span>
+                            <span style="font-size:10px; opacity:.65"> — macros: <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;chat_edit_format&#125;&#125;, &#123;&#123;active_chat_ids&#125;&#125;</code></span>
                         </label>
                         <textarea id="scp-chat-edit-prompt-st" class="text_pole autoSetHeight" rows="5" style="font-size:12px; margin-top:4px; font-family:monospace"></textarea>
                         <button id="scp-reset-chat-edit-prompt-st" class="menu_button interactable" style="margin-top:6px; align-self:flex-start">
                             <i class="fa-solid fa-arrow-rotate-left"></i> Reset to Default
                         </button>
+                    </div>
+                </div>
+
+
+                <div class="inline-drawer scp-settings-drawer">
+                    <div class="inline-drawer-toggle inline-drawer-header">
+                        <b><i class="fa-solid fa-layer-group" style="margin-right:6px"></i>Prompt Manager</b>
+                        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                    </div>
+                    <div class="inline-drawer-content">
+                        <label class="checkbox_label"><input id="scp-import-default" type="checkbox"><span>Include SillyTavern preset prompts in Copilot context</span></label>
+                        <label class="checkbox_label"><input id="scp-native-proposals" type="checkbox"><span>Enable AI prompt editing</span></label>
+                        <label for="scp-proposal-guidance">Prompt Editing Instructions <span style="font-size:10px; opacity:.65"> — macros: <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;active_prompts_names&#125;&#125;, &#123;&#123;prompt_edit_format&#125;&#125;</code></span></label>
+                        <textarea id="scp-proposal-guidance" class="text_pole" rows="10"></textarea>
+                        <button type="button" class="menu_button" id="scp-reset-prompt-editing">Reset to Default</button>
                     </div>
                 </div>
 
@@ -361,6 +387,7 @@
                         <input id="scp-memory-enabled" type="checkbox" />
                         <span>Enable persistent memory</span>
                     </label>
+<label class="checkbox_label"><input id="scp-memory-approval" type="checkbox"><span>Require Memory Approval</span></label>
                     <label class="checkbox_label" style="margin-top:6px">
                         <input id="scp-memory-inject" type="checkbox" />
                         <span>Inject memory into AI context</span>

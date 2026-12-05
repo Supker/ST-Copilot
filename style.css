@@ -1,11 +1,22 @@
-/* ═══════════════════════════════════════════════════════════════
-   ST-COPILOT — style.css
-   Theme variables applied via JS applyCustomTheme().
-═══════════════════════════════════════════════════════════════ */
+@import url('./expansion.css');
+@import url('./refinement.css');
+
 
 /* ── Base Variable Defaults ──────────────────────────────────── */
 
-.scp-window {
+/* Above SillyTavern's core UI (29999), below its Toastr container (999999). */
+:root {
+    --scp-z-window: 100010;
+    --scp-z-dock: 100020;
+    --scp-z-overlay: 100030;
+    --scp-z-modal: 100040;
+    --scp-z-dialog: 100050;
+    --scp-z-raised-dialog: 100055;
+    --scp-z-popover: 100060;
+    --scp-z-memory-toast: 100070;
+}
+
+.scp-window, #scp-pm-modal, #scp-journal-modal, #scp-storage-modal, #scp-ctx-modal, #scp-changelog-modal {
     --scp-bg:          rgba(18,18,22,0.94);
     --scp-blur:        blur(14px);
     --scp-border:      1px solid rgba(255,255,255,0.09);
@@ -44,7 +55,7 @@
     box-shadow: var(--scp-shadow);
     display: flex;
     flex-direction: column;
-    z-index: 9900;
+    z-index: var(--scp-z-window);
     overflow: hidden;
     color: var(--scp-text);
     font-family: var(--scp-font);
@@ -421,17 +432,17 @@
     border-radius: 8px; transition: background 0.15s; position: relative;
 }
 .scp-msg:hover .scp-msg-actions { opacity: 1; pointer-events: auto; }
-.scp-msg-user { 
-    background: var(--scp-msg-user-bg); 
-    flex-direction: row-reverse; 
-    text-align: left; 
+.scp-msg-user {
+    background: var(--scp-msg-user-bg);
+    flex-direction: row-reverse;
+    text-align: left;
 }
-.scp-msg-user .scp-msg-body { 
-    align-items: flex-end; 
-    padding-left: 2.5%; 
+.scp-msg-user .scp-msg-body {
+    align-items: flex-end;
+    padding-left: 2.5%;
 }
-.scp-msg-assistant { 
-    background: var(--scp-msg-ai-bg); 
+.scp-msg-assistant {
+    background: var(--scp-msg-ai-bg);
 }
 .scp-msg-assistant .scp-msg-body {
     padding-right: 3.5%;
@@ -448,9 +459,9 @@
     border-color: rgba(255,255,255,0.12);
     color: var(--scp-text-muted);
 }
-.scp-msg-body { 
-    flex: 1; min-width: 0; display: flex; flex-direction: column; 
-    position: relative; padding-bottom: 18px; 
+.scp-msg-body {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    position: relative; padding-bottom: 18px;
 }
 .scp-msg-content {
     color: var(--scp-text); font-size: var(--scp-font-size, 13px); line-height: 1.6;
@@ -478,15 +489,15 @@
     margin: 6px 0; color: var(--scp-text); white-space: pre;
 }
 
-.scp-msg-meta { 
-    font-size: 10px; color: var(--scp-text-muted); 
-    position: absolute; bottom: 0; left: 0; 
+.scp-msg-meta {
+    font-size: 10px; color: var(--scp-text-muted);
+    position: absolute; bottom: 0; left: 0;
 }
 .scp-msg:hover .scp-msg-meta { opacity: 1; }
 
 .scp-msg-actions {
     display: flex; gap: 3px; opacity: 0; pointer-events: none;
-    transition: opacity 0.15s; 
+    transition: opacity 0.15s;
     position: absolute; bottom: -2px; right: 0;
 }
 
@@ -624,18 +635,18 @@
 .scp-input:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .scp-send-btn {
-    flex-shrink: 0; 
+    flex-shrink: 0;
     width: 35px;
     height: 35px;
-    background: var(--scp-accent-bg); 
+    background: var(--scp-accent-bg);
     border: 1px solid var(--scp-accent-dim);
-    color: var(--scp-accent); 
-    border-radius: 7px; 
+    color: var(--scp-accent);
+    border-radius: 7px;
     cursor: pointer;
-    display: flex; 
-    align-items: center; 
+    display: flex;
+    align-items: center;
     justify-content: center;
-    transition: all 0.15s; 
+    transition: all 0.15s;
     padding: 0;
     align-self: flex-end;
     margin-bottom: 2px;
@@ -647,30 +658,36 @@
 /* ── Dock Icon ───────────────────────────────────────────────── */
 
 .scp-dock-icon {
-    position: fixed; 
-    bottom: 80px; 
+    position: fixed;
+    bottom: 80px;
     right: 20px;
-    width: 46px; 
-    height: 46px; 
+    width: 46px;
+    height: 46px;
     border-radius: 50%;
-    background: var(--scp-accent-bg); 
+    background: var(--scp-accent-bg);
     border: 1px solid var(--scp-accent-dim);
-    color: var(--scp-accent); 
+    color: var(--scp-accent);
     cursor: pointer;
-    display: flex; 
-    align-items: center; 
+    display: flex;
+    align-items: center;
     justify-content: center;
-    z-index: 99999;
+    z-index: var(--scp-z-dock);
     box-shadow: 0 4px 20px rgba(0,0,0,0.6);
     transition: transform 0.2s;
     touch-action: none;
     -webkit-tap-highlight-color: transparent;
     animation: scp-dock-appear 0.25s cubic-bezier(0.34,1.56,0.64,1);
 }
-.scp-dock-icon:hover {
-    background: var(--scp-accent); color: #fff;
-    box-shadow: 0 4px 24px rgba(0,0,0,0.5), 0 0 20px var(--scp-accent-dim);
-    transform: scale(1.08);
+@media (hover: hover) and (pointer: fine) {
+    .scp-dock-icon:hover {
+        background: var(--scp-accent); color: #fff;
+        box-shadow: 0 4px 24px rgba(0,0,0,0.5), 0 0 20px var(--scp-accent-dim);
+        transform: scale(1.08);
+    }
+}
+.scp-dock-icon.scp-icon-pressed {
+    transform: scale(0.93);
+    box-shadow: 0 2px 14px rgba(0,0,0,0.6), 0 0 14px var(--scp-accent-dim);
 }
 .scp-dock-icon.scp-icon-dragging {
     transition: none !important;
@@ -696,7 +713,7 @@
     width: 100%; width: 100vw;
     height: 100vh; height: 100dvh;
     background: rgba(0,0,0,0.82);
-    backdrop-filter: blur(8px); z-index: 99999;
+    backdrop-filter: blur(8px); z-index: var(--scp-z-modal);
     display: flex; align-items: center; justify-content: center;
     animation: scp-modal-fade 0.15s ease;
     box-sizing: border-box;
@@ -747,6 +764,8 @@
     background: var(--scp-toolbar-bg); display: flex; justify-content: flex-end;
 }
 
+#scp-picker-overlay { z-index: var(--scp-z-overlay); }
+
 /* ── Custom Dialog ───────────────────────────────────────────── */
 
 .scp-dialog-overlay {
@@ -755,7 +774,7 @@
     width: 100%; width: 100vw;
     height: 100vh; height: 100dvh;
     background: rgba(0,0,0,0.72);
-    backdrop-filter: blur(8px); z-index: 999999;
+    backdrop-filter: blur(8px); z-index: var(--scp-z-dialog);
     display: flex; align-items: center; justify-content: center;
     opacity: 0; transition: opacity 0.15s;
     box-sizing: border-box;
@@ -824,10 +843,10 @@
     border-color: var(--scp-accent-dim);
     color: var(--scp-accent);
 }
-.scp-dialog-ok:hover { 
-    background: var(--scp-accent); 
-    border-color: var(--scp-accent); 
-    color: #fff; 
+.scp-dialog-ok:hover {
+    background: var(--scp-accent);
+    border-color: var(--scp-accent);
+    color: #fff;
 }
 .scp-dialog-ok.danger {
     background: rgba(255,92,92,0.12);
@@ -985,6 +1004,11 @@
 .scp-theme-var-reset:disabled { opacity: 0.18; cursor: default; }
 
 /* ── Color Picker Popup ───────────────────────────────────────── */
+
+.scp-color-pop,
+body > .scp-qp-icon-picker {
+    z-index: var(--scp-z-popover);
+}
 
 .scp-color-pop {
     background: var(--SmartThemeBlurTrans, rgba(14,14,18,0.98));
@@ -1464,7 +1488,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 
 .scp-pdd-panel {
     position: fixed;
-    z-index: 999999;
+    z-index: var(--scp-z-popover);
     background: var(--scp-bg, rgba(18,18,22,0.97));
     border: 1px solid rgba(255,255,255,0.12);
     border-radius: 12px;
@@ -1638,9 +1662,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     .scp-rh-ne, .scp-rh-se, .scp-rh-sw, .scp-rh-nw { width: 20px; height: 20px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   LOREBOOK MANAGER — unified with scp-window theme vars
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-lb-overlay {
     position: fixed;
@@ -1648,7 +1670,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     width: 100%; width: 100vw;
     height: 100vh; height: 100dvh;
     background: rgba(0,0,0,0.72);
-    backdrop-filter: blur(6px); z-index: 99998;
+    backdrop-filter: blur(6px); z-index: var(--scp-z-overlay);
     display: flex; align-items: center; justify-content: center;
     animation: scp-modal-fade 0.18s ease;
     box-sizing: border-box;
@@ -1728,9 +1750,9 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.15);
     position: relative; cursor: pointer; transition: background 0.2s, border-color 0.2s;
 }
-.scp-lb-toggle.active { 
-    background: var(--scp-accent-bg, rgba(124,109,250,0.12)); 
-    border-color: var(--scp-accent-dim, rgba(124,109,250,0.45)); 
+.scp-lb-toggle.active {
+    background: var(--scp-accent-bg, rgba(124,109,250,0.12));
+    border-color: var(--scp-accent-dim, rgba(124,109,250,0.45));
 }
 .scp-lb-toggle-knob {
     position: absolute; top: 2px; left: 2px;
@@ -1738,9 +1760,9 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     background: var(--scp-text-muted, #9090a8);
     transition: transform 0.22s cubic-bezier(0.34,1.4,0.64,1), background 0.2s;
 }
-.scp-lb-toggle.active .scp-lb-toggle-knob { 
-    transform: translateX(16px); 
-    background: var(--scp-accent, #7c6dfa); 
+.scp-lb-toggle.active .scp-lb-toggle-knob {
+    transform: translateX(16px);
+    background: var(--scp-accent, #7c6dfa);
 }
 
 /* ── LB Body ─────────────────────────────────────────────────── */
@@ -1894,9 +1916,9 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 }
 .scp-lb-entry-row:hover { background: rgba(255,255,255,0.04); border-color: var(--scp-border); transform: translateX(1px); }
 .scp-lb-entry-row.lb-disabled { opacity: 0.45; }
-.scp-lb-entry-row.lb-in-ctx { 
-    background: var(--scp-accent-bg); 
-    border-color: var(--scp-accent-dim); 
+.scp-lb-entry-row.lb-in-ctx {
+    background: var(--scp-accent-bg);
+    border-color: var(--scp-accent-dim);
 }
 
 .scp-lb-entry-indicator {
@@ -2421,28 +2443,28 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 .scp-diff-row:hover { filter: brightness(1.15); }
 .scp-diff-text { flex: 1; white-space: pre-wrap; word-break: break-word; min-width: 0; }
 
-.scp-diff-word-add { 
-    background: rgba(76, 175, 125, 0.45); 
-    border-radius: 2px; 
+.scp-diff-word-add {
+    background: rgba(76, 175, 125, 0.45);
+    border-radius: 2px;
     padding: 1px 2px;
     margin: 0 -1px;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
 }
 
-.scp-diff-word-rem { 
-    background: rgba(255, 92, 92, 0.5); 
-    border-radius: 2px; 
+.scp-diff-word-rem {
+    background: rgba(255, 92, 92, 0.5);
+    border-radius: 2px;
     padding: 1px 2px;
     margin: 0 -1px;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
 }
-.scp-diff-pfx { 
-    flex-shrink: 0; 
-    width: 14px; 
+.scp-diff-pfx {
+    flex-shrink: 0;
+    width: 14px;
     text-align: center;
-    color: var(--scp-text-muted); 
+    color: var(--scp-text-muted);
     margin-right: 8px;
     user-select: none;
 }
@@ -2460,13 +2482,13 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 .scp-diff-split-table td.scp-diff-rem { background: rgba(255,92,92,0.08); color: #f08080; }
 .scp-diff-split-table tr.scp-diff-ctx td { color: var(--scp-text-muted); }
 .scp-diff-split-table tr:hover td { filter: brightness(1.12); }
-.scp-diff-word-add { 
-    background: rgba(76, 175, 125, 0.35); 
-    border-radius: 2px; 
+.scp-diff-word-add {
+    background: rgba(76, 175, 125, 0.35);
+    border-radius: 2px;
 }
-.scp-diff-word-rem { 
-    background: rgba(255, 92, 92, 0.45); 
-    border-radius: 2px; 
+.scp-diff-word-rem {
+    background: rgba(255, 92, 92, 0.45);
+    border-radius: 2px;
 }
 
 /* ── Mobile LB ───────────────────────────────────────────────── */
@@ -2624,9 +2646,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     .scp-lb-footer-ctx { font-size: 10px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   SETTINGS PANEL OVERLAY
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-settings-overlay {
     position: fixed;
@@ -2634,7 +2654,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     width: 100vw; height: 100vh; height: 100dvh;
     background: rgba(0,0,0,0.72);
     backdrop-filter: blur(6px);
-    z-index: 99997;
+    z-index: var(--scp-z-overlay);
     display: flex; align-items: center; justify-content: center;
     animation: scp-modal-fade 0.18s ease;
     box-sizing: border-box;
@@ -2831,6 +2851,22 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 .scp-sp-select:focus { border-color: var(--scp-accent-dim); }
 .scp-sp-select option { background: #1a1a20; }
 
+.scp-pm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scp-pm-row, #scp-pm-editor:not(:empty) {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px;
+    margin-top: 8px;
+    border: var(--scp-border);
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+.scp-pm-row details summary { cursor: pointer; }
+.scp-pm-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.scp-pm-warning { color: var(--SmartThemeQuoteColor, #f6cc85); }
+.scp-ctx-draft-note { margin: 8px 12px 0; }
+
 .scp-sp-textarea {
     background: var(--scp-input-bg); border: var(--scp-border);
     border-radius: 6px; color: var(--scp-text); font-family: var(--scp-font);
@@ -2935,9 +2971,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 
 /* ── Mobile SP ───────────────────────────────────────────────── */
 
-/* ═══════════════════════════════════════════════════════════════
-   QUICK PROMPTS
-═══════════════════════════════════════════════════════════════ */
+
 
 /* ── QP Bar ──────────────────────────────────────────────────── */
 
@@ -3021,41 +3055,80 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 }
 .scp-qp-chip:active { transform: translateY(0); box-shadow: none; }
 
-.scp-qp-icon { font-size: 13px; line-height: 1; }
+.scp-qp-icon { display: flex; flex-shrink: 0; }
+.scp-qp-icon .scp-qp-svg { width: 13px; height: 13px; }
 .scp-qp-label { font-weight: 500; }
 
 /* ── Icon Picker popup ───────────────────────────────────────── */
 
 .scp-qp-icon-picker {
-    display: grid;
-    grid-template-columns: repeat(10, 28px);
-    gap: 3px;
-    padding: 8px;
-    background: var(--SmartThemeBlurTrans, rgba(14,14,18,0.98));
-    border: 1px solid rgba(255,255,255,0.12);
+    position: fixed;
+    z-index: 1;
+    box-sizing: border-box;
+    width: min(296px, calc(100vw - 16px));
+    padding: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    color: var(--scp-text);
+    font-family: var(--scp-font);
+    background: var(--scp-bg);
+    backdrop-filter: var(--scp-blur);
+    border: var(--scp-border);
     border-radius: 10px;
-    box-shadow: 0 16px 48px rgba(0,0,0,0.65), 0 4px 12px rgba(0,0,0,0.35);
-    animation: scp-panel-in 0.15s ease;
-    max-width: min(320px, 92vw);
+    box-shadow: var(--scp-shadow);
+}
+
+.scp-qp-icon-picker > div + div { margin-top: 8px; }
+
+.scp-qp-icon-heading {
+    padding: 0 3px 3px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.scp-qp-icon-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+    gap: 4px;
 }
 
 .scp-qp-icon-option {
-    width: 28px; height: 28px;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 16px; border-radius: 6px;
-    border: 1px solid transparent; background: none;
-    cursor: pointer; transition: background 0.12s, border-color 0.12s, transform 0.1s;
+    position: relative;
+    min-height: 34px;
+    display: grid;
+    place-items: center;
+    color: inherit;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
     padding: 0;
     -webkit-tap-highlight-color: transparent;
 }
 .scp-qp-icon-option:hover {
-    background: rgba(255,255,255,0.1);
-    border-color: rgba(255,255,255,0.15);
-    transform: scale(1.25);
+    background: var(--scp-accent-bg);
+    border-color: var(--scp-accent-dim);
 }
-.scp-qp-icon-option.active {
-    background: var(--scp-accent-bg, rgba(124,109,250,0.12));
-    border-color: var(--scp-accent-dim, rgba(124,109,250,0.45));
+.scp-qp-icon-option[aria-pressed="true"] {
+    background: var(--scp-accent-bg);
+    border-color: currentColor;
+}
+.scp-qp-icon-option[aria-pressed="true"]::after {
+    content: '';
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 3px;
+    border-left: 1px solid currentColor;
+    border-bottom: 1px solid currentColor;
+    transform: rotate(-45deg);
+}
+.scp-qp-chip:focus-visible,
+.scp-qp-icon-option:focus-visible,
+.scp-qp-settings-icon-btn:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
 }
 
 /* ── QP Settings UI ──────────────────────────────────────────── */
@@ -3089,14 +3162,15 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     width: 32px; height: 32px;
     border-radius: 7px; border: 1px solid rgba(255,255,255,0.12);
     background: rgba(255,255,255,0.05);
-    font-size: 16px; cursor: pointer;
+    color: var(--scp-text);
+    cursor: pointer;
     display: flex; align-items: center; justify-content: center;
-    transition: background 0.15s, border-color 0.15s, transform 0.12s;
+    transition: background 0.15s, border-color 0.15s;
 }
-.scp-qp-settings-icon-btn:hover {
-    background: rgba(255,255,255,0.1);
-    border-color: var(--scp-accent-dim);
-    transform: scale(1.1);
+.scp-qp-settings-icon-btn:hover,
+.scp-qp-settings-icon-btn[aria-expanded="true"] {
+    background: var(--scp-accent-bg);
+    border-color: var(--scp-accent);
 }
 
 .scp-qp-settings-label-input {
@@ -3149,8 +3223,10 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 @media screen and (max-width: 600px) {
     .scp-qp-bar { padding: 5px 8px; gap: 4px; }
     .scp-qp-chip { font-size: 12px; padding: 4px 10px 4px 7px; }
-    .scp-qp-icon-picker { grid-template-columns: repeat(8, 32px); gap: 4px; }
-    .scp-qp-icon-option { width: 32px; height: 32px; font-size: 18px; }
+    .scp-qp-icon-grid { grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); }
+    .scp-qp-icon-option { min-height: 40px; }
+    .scp-qp-icon-option .scp-qp-svg { width: 18px; height: 18px; }
+    .scp-qp-settings-icon-btn { width: 40px; height: 40px; }
 }
 
 @media screen and (max-width: 900px) {
@@ -3171,11 +3247,11 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     }
 
     .scp-sp-header-left { grid-column: 1; grid-row: 1; flex: unset; }
-    
-    .scp-sp-header-right { 
-        grid-column: 2; grid-row: 1; 
-        justify-self: end; 
-        flex: unset; 
+
+    .scp-sp-header-right {
+        grid-column: 2; grid-row: 1;
+        justify-self: end;
+        flex: unset;
     }
 
     .scp-sp-tabs {
@@ -3203,9 +3279,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     .scp-sp-session-banner { font-size: 12px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   STATISTICS MODULE
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-stats-controls {
     display: flex;
@@ -3416,9 +3490,7 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
     .scp-stats-pill-label { min-width: 36px; font-size: 9px; }
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   CHAT MESSAGE PICKER
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-picker-box {
     width: min(800px, calc(100vw - 32px));
@@ -3986,9 +4058,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     .scp-fav-item-text { font-size: 13px; }
     .scp-changelog-modal-box { max-height: 90dvh; max-height: 90vh; }
 }
-/* ═══════════════════════════════════════════════════════════════
-   NEW FEATURES STYLES
-═══════════════════════════════════════════════════════════════ */
+
 
 /* ── 3-state lorebook check ──────────────────────────────────── */
 .scp-lb-book-check.excluded {
@@ -4165,7 +4235,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
 .scp-lightbox {
     position: fixed;
     inset: 0;
-    z-index: 9999999;
+    z-index: var(--scp-z-raised-dialog);
     background: rgba(0,0,0,0.92);
     display: flex;
     align-items: center;
@@ -4274,9 +4344,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     box-shadow: 0 0 8px rgba(124, 109, 250, 0.15) !important;
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   MEMORY SYSTEM
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-memory-item-toggle, .scp-memory-item-edit, .scp-memory-item-del {
     width: 24px; height: 24px;
@@ -4429,7 +4497,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     position: fixed;
     bottom: 90px;
     right: 24px;
-    z-index: 999999;
+    z-index: var(--scp-z-memory-toast);
     background: var(--scp-accent-bg);
     border: 1px solid var(--scp-accent-dim);
     border-radius: 10px;
@@ -4464,9 +4532,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     box-shadow: 0 0 4px rgba(76,175,125,0.6);
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   TOOL CALLS
-═══════════════════════════════════════════════════════════════ */
+
 
 /* Tool toggle row in settings */
 .scp-tool-toggle-row {
@@ -4719,18 +4785,18 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
 /* ── Context Inspector Modal (Independent Scroll Fix) ────────────────────── */
 #scp-ctx-formatted { overflow: hidden !important; padding: 0 !important; }
 .scp-ctx-inspector { display:flex; height:100%; gap:0; align-items:flex-start; overflow:visible; position:relative; }
-.scp-ctx-nav { 
+.scp-ctx-nav {
     width:160px; flex-shrink:0; overflow-y:auto; max-height:100%;
-    border-right:1px solid rgba(255,255,255,0.06); padding:6px 4px; 
-    display:flex; flex-direction:column; gap:1px; 
+    border-right:1px solid rgba(255,255,255,0.06); padding:6px 4px;
+    display:flex; flex-direction:column; gap:1px;
     position: sticky; top: 0;
 }
-.scp-ctx-nav-btn { 
-    all:unset; cursor:pointer; padding:4px 7px; border-radius:5px; 
-    font-size:calc(var(--scp-font-size, 13px) - 3px); font-weight:600; 
-    color:var(--scp-text-muted); display:block; white-space:nowrap; 
-    overflow:hidden; text-overflow:ellipsis; transition:all 0.12s; 
-    box-sizing:border-box; width:100%; 
+.scp-ctx-nav-btn {
+    all:unset; cursor:pointer; padding:4px 7px; border-radius:5px;
+    font-size:calc(var(--scp-font-size, 13px) - 3px); font-weight:600;
+    color:var(--scp-text-muted); display:block; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; transition:all 0.12s;
+    box-sizing:border-box; width:100%;
 }
 .scp-ctx-nav-btn:hover { background:var(--scp-accent-bg); color:var(--scp-text); }
 .scp-ctx-nav-details { width: 100%; margin-top: 4px; }
@@ -4758,14 +4824,12 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     content: "\f13a" !important;
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   TOOL CALLS STYLES
-═══════════════════════════════════════════════════════════════ */
-.scp-inline-tool-call { 
+
+.scp-inline-tool-call {
     border: 1px solid rgba(255,255,255,0.06) !important;
-    border-radius: 8px !important; 
-    margin: 0 0 12px 20px !important; 
-    background: linear-gradient(135deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0.01) 100%) !important; 
+    border-radius: 8px !important;
+    margin: 0 0 12px 20px !important;
+    background: linear-gradient(135deg, rgba(255,255,255,0.03) 0%, rgba(255,255,255,0.01) 100%) !important;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
     transition: all 0.2s ease;
     position: relative;
@@ -4791,21 +4855,21 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     box-shadow: 0 0 6px var(--scp-accent-dim); z-index: 1; box-sizing: border-box;
 }
 .scp-tool-call-header { padding: 8px 12px !important; display: flex; align-items: center; gap: 10px; }
-.scp-tool-call-name { 
+.scp-tool-call-name {
     font-size: 11px !important; font-weight: 600 !important; letter-spacing: 0.02em;
     text-transform: uppercase; opacity: 0.95; flex: 1; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.scp-tool-call-icon { 
-    width: 20px !important; 
-    height: 20px !important; 
-    border-radius: 6px !important; 
+.scp-tool-call-icon {
+    width: 20px !important;
+    height: 20px !important;
+    border-radius: 6px !important;
     background: var(--scp-accent-bg) !important;
-    border: 1px solid var(--scp-accent-dim) !important; 
+    border: 1px solid var(--scp-accent-dim) !important;
     color: var(--scp-accent);
-    display: flex !important; 
-    align-items: center !important; 
-    justify-content: center !important; 
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
     flex-shrink: 0 !important;
     box-sizing: border-box !important;
     padding: 0 !important;
@@ -4836,7 +4900,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     padding: 0 !important;
     line-height: 1 !important;
 }
-.scp-tool-call-status { 
+.scp-tool-call-status {
     font-size: 9px !important; font-weight: 700 !important; text-transform: uppercase;
     letter-spacing: 0.05em; padding: 2px 8px !important; border-radius: 20px !important;
 }
@@ -4848,9 +4912,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
 .scp-tool-call-section-label { font-size: 9px !important; margin-bottom: 4px !important; opacity: 0.7; font-family: var(--scp-font); }
 .scp-tool-call-args, .scp-tool-call-result { font-size: 10px !important; padding: 6px 10px !important; max-height: 140px !important; background: rgba(0,0,0,0.15) !important; border: 1px solid rgba(255,255,255,0.04) !important; border-radius: 6px !important; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
 
-/* ═══════════════════════════════════════════════════════════════
-   CONTEXT INSPECTOR STYLES
-═══════════════════════════════════════════════════════════════ */
+
 #scp-ctx-formatted { height:100% !important; overflow:hidden !important; padding:0 !important; display:flex; flex-direction:column; }
 .scp-ctx-inspector { display:flex; height:100%; width:100%; gap:0; overflow:hidden; }
 .scp-ctx-nav { width:160px; flex-shrink:0; height:100%; overflow-y:auto; border-right:1px solid rgba(255,255,255,0.06); padding:6px 4px; display:flex; flex-direction:column; gap:1px; }
@@ -4895,13 +4957,13 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
         padding: 12px 14px !important;
         height: auto !important;
     }
-    
+
     .scp-sp-header-left {
         grid-column: 1 !important;
         grid-row: 1 !important;
         flex: unset !important;
     }
-    
+
     .scp-sp-header-right {
         grid-column: 2 !important;
         grid-row: 1 !important;
@@ -4919,7 +4981,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
         overflow: hidden !important;
         padding: 4px !important;
     }
-    
+
     .scp-sp-tab {
         padding: 6px 2px !important;
         font-size: 10.5px !important;
@@ -4932,8 +4994,8 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
         flex: unset !important;
         min-height: 32px !important;
     }
-    
-    .scp-sp-override-dot, 
+
+    .scp-sp-override-dot,
     .scp-sp-memory-dot {
         top: 2px !important;
         right: 2px !important;
@@ -4944,7 +5006,7 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
         height: 90dvh !important;
         max-height: calc(100vh - 40px) !important;
     }
-    
+
     .scp-picker-box,
     .scp-dialog-box {
         max-height: calc(100vh - 40px) !important;
@@ -4973,15 +5035,13 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
 .scp-menu-item:hover { background: var(--scp-accent-bg); color: var(--scp-accent); }
 .scp-menu-item svg { flex-shrink: 0; }
 
-/* ═══════════════════════════════════════════════════════════════
-   CHARACTER MANAGER
-═══════════════════════════════════════════════════════════════ */
+
 
 .scp-char-overlay {
     position: fixed; top: 0; left: 0;
     width: 100vw; height: 100vh; height: 100dvh;
     background: rgba(0,0,0,0.72);
-    backdrop-filter: blur(6px); z-index: 99998;
+    backdrop-filter: blur(6px); z-index: var(--scp-z-overlay);
     display: flex; align-items: center; justify-content: center;
     animation: scp-modal-fade 0.18s ease;
     box-sizing: border-box; padding: 16px;
@@ -5158,4 +5218,130 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     border-color: rgba(255, 255, 255, 0.05) !important;
     color: rgba(255, 255, 255, 0.4) !important;
     box-shadow: none;
+}
+
+/* OPT-B: remove button on attachment badges inside sent messages */
+.scp-msg-att-remove {
+    margin-left: 2px;
+    padding: 0 3px;
+    background: none;
+    border: none;
+    color: var(--scp-text-muted);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition: color 0.15s;
+}
+.scp-msg-att-remove:hover {
+    color: var(--scp-danger);
+}
+
+/* BUG-30: SillyTavern tooltips must stay above the Copilot window */
+.sttt--tooltip { z-index: 2147483647 !important; }
+.scp-journal-modal { width: min(760px, 94vw); max-height: 82vh; }
+.scp-journal-modal .scp-modal-body { max-height: 68vh; overflow: auto; }
+.scp-journal-list { display: flex; flex-direction: column; gap: 8px; }
+.scp-journal-empty { opacity: .68; padding: 16px 4px; text-align: center; }
+.scp-journal-entry { border: 1px solid var(--scp-border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.scp-journal-entry-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.scp-journal-entry-title { font-weight: 700; overflow-wrap: anywhere; }
+.scp-journal-entry-status { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; opacity: .78; white-space: nowrap; }
+.scp-journal-entry-preview { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; opacity: .84; max-height: 120px; overflow: auto; }
+.scp-journal-entry-reason { color: var(--scp-danger); font-size: 10px; white-space: pre-wrap; }
+.scp-journal-entry-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.scp-journal-entry-actions button { border: 1px solid var(--scp-border); background: var(--scp-surface, var(--scp-header-bg)); color: var(--scp-text); border-radius: 5px; padding: 4px 9px; cursor: pointer; }
+.scp-journal-entry-actions button:disabled { opacity: .45; cursor: default; }
+.scp-journal-action-reason {
+    color: var(--scp-danger);
+    font-size: 11px;
+    margin-top: 6px;
+    white-space: pre-wrap;
+}
+
+/* Prompt library and session journal */
+.scp-manager-window { width: min(900px, 96vw); max-height: 90dvh; }
+.scp-manager-window .scp-modal-header { padding: 16px 20px; font-size: 17px; }
+.scp-manager-window .scp-modal-header span { color: var(--scp-text); gap: 10px; }
+.scp-manager-window .scp-modal-header i { color: var(--scp-accent); }
+.scp-manager-window .scp-modal-body { min-height: 0; padding: 12px 18px 18px; overscroll-behavior: contain; }
+.scp-manager-controls, .scp-manager-filters { display: flex; align-items: center; gap: 8px; padding: 10px 18px; flex-wrap: wrap; }
+.scp-manager-controls { justify-content: space-between; }
+.scp-manager-filters select { width: auto; }
+.scp-manager-filters input { flex: 1 1 170px; min-width: 0; }
+.scp-manager-note, .scp-manager-status { padding: 0 18px 10px; color: var(--scp-text-muted); font-size: 12px; line-height: 1.5; }
+.scp-manager-note { padding: 3px 0 0; overflow-wrap: anywhere; }
+.scp-manager-controls > div { min-width: 0; overflow-wrap: anywhere; }
+.scp-manager-status { padding: 10px 18px; border-top: var(--scp-border); }
+.scp-pm-library { display: grid; grid-template-columns: minmax(155px, 32%) minmax(0, 1fr); align-items: start; gap: 16px; }
+.scp-pm-nav { display: grid; gap: 3px; max-height: 46dvh; overflow: auto; }
+.scp-pm-nav button { text-align: left; justify-content: flex-start; background: transparent; border: none; padding: 8px 10px; }
+.scp-pm-nav button[aria-pressed=true] { background: var(--scp-accent-bg); box-shadow: inset 3px 0 var(--scp-accent); color: var(--scp-accent); }
+.scp-pm-library .scp-pm-row { margin: 0; padding: 15px; gap: 12px; background: var(--scp-surface, var(--scp-header-bg)); }
+#scp-pm-editor:not(:empty) { border-left: 3px solid var(--scp-accent); padding: 15px; margin: 0 0 14px; }
+#scp-pm-editor textarea { width: 100%; }
+.scp-pm-text, .scp-journal-entry-preview { margin: 0; padding: 8px 10px; background: var(--scp-input-bg); border-radius: 5px; font: 12px/1.55 var(--scp-font-mono); }
+.scp-journal-entry { border: var(--scp-border); padding: 13px 15px; gap: 9px; background: var(--scp-surface, var(--scp-header-bg)); }
+.scp-journal-entry-status { border-radius: 5px; padding: 3px 7px; background: var(--scp-accent-bg); color: var(--scp-accent); white-space: normal; }
+.scp-journal-entry[data-status=failed] .scp-journal-entry-status { color: var(--scp-danger); }
+.scp-journal-entry-reason { font-size: 12px; color: var(--scp-text-muted); }
+.scp-journal-entry[data-status=failed] .scp-journal-entry-reason { color: var(--scp-danger); }
+.scp-journal-entry-actions { flex-wrap: wrap; }
+.scp-journal-entry-actions button { font-size: 12px; border: var(--scp-border); padding: 6px 10px; }
+.scp-manager-window [hidden] { display: none !important; }
+.scp-manager-window :focus-visible { outline: 2px solid var(--scp-accent); outline-offset: -2px; }
+.scp-lb-proposal-item-manual.scp-lb-proposal-item-apply { width: auto; padding-inline: 8px; }
+@media (max-width: 580px) {
+    .scp-manager-window { max-height: 94dvh; }
+    .scp-pm-library { grid-template-columns: 1fr; gap: 8px; }
+    .scp-pm-nav { max-height: 19dvh; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .scp-manager-window .scp-modal-body { padding-inline: 10px; }
+}
+
+.scp-manager-window .scp-action-btn { font-size: 12px; padding: 6px 10px; }
+.scp-pm-library .scp-sp-hint, .scp-journal-entry .scp-sp-hint { font-size: 12px; line-height: 1.45; }
+.scp-pm-library summary { margin-bottom: 6px; }
+.scp-pm-library .scp-pm-text { max-height: 27dvh; }
+.scp-journal-entry[data-status=applied] .scp-journal-entry-status { color: var(--scp-success); }
+
+/* Managers use the same status language across the list, preview and journal. */
+#scp-pm-modal .scp-manager-window { width: min(1180px, 96vw); max-width: 96vw; }
+.scp-pm-nav-row { display: flex; align-items: center; gap: 8px; border-radius: 7px; border: 1px solid transparent; padding: 2px 5px; }
+.scp-pm-nav-row input { flex: 0 0 auto; accent-color: var(--scp-accent); }
+.scp-pm-nav-row input:disabled { opacity: .35; cursor: not-allowed; }
+.scp-pm-nav-row button { flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; gap: 5px; white-space: normal; overflow-wrap: anywhere; }
+.scp-pm-nav-meta { font-size: 10px; font-weight: 400; color: var(--scp-text-muted); }
+.scp-pm-nav-row[data-enabled=true] { background: rgba(72, 187, 142, .08); border-color: rgba(72, 187, 142, .18); }
+.scp-pm-nav-row[data-enabled=false] { background: rgba(154, 166, 191, .07); }
+.scp-pm-row[data-role=system] { border-top: 3px solid #ad94ff; }
+.scp-pm-row[data-role=user] { border-top: 3px solid #66baff; }
+.scp-pm-row[data-role=assistant] { border-top: 3px solid #58cda0; }
+.scp-pm-edit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.scp-pm-edit-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; }
+.scp-pm-edit-field input[type=checkbox] { align-self: flex-start; }
+.scp-pm-edit-content { grid-column: 1 / -1; }
+#scp-journal-state, #scp-journal-source { text-align: center; text-align-last: center; }
+.scp-journal-entry { --journal-color: #93a2bd; border: 1px solid color-mix(in srgb, var(--journal-color) 35%, transparent); border-left: 4px solid var(--journal-color); background: linear-gradient(105deg, color-mix(in srgb, var(--journal-color) 12%, transparent), transparent), var(--scp-header-bg); }
+.scp-journal-entry[data-status=pending] { --journal-color: #e8bd64; }
+.scp-journal-entry[data-status=applied] { --journal-color: #58cda0; }
+.scp-journal-entry[data-status=rejected] { --journal-color: #eb869c; }
+.scp-journal-entry[data-status=undone] { --journal-color: #9f98f8; }
+.scp-journal-entry[data-status=failed] { --journal-color: #fa796b; }
+.scp-journal-entry[data-status=requested] { --journal-color: #6abce4; }
+.scp-journal-entry .scp-journal-entry-status { color: var(--journal-color); background: color-mix(in srgb, var(--journal-color) 15%, transparent); }
+.scp-lb-proposal-footer > button.scp-lb-proposal-apply,
+.scp-lb-proposal-footer > button.scp-lb-proposal-reject { box-sizing: border-box; flex: 0 0 auto; width: auto; min-width: 78px; min-height: 26px; margin: 0; padding: 4px 10px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; font-family: var(--scp-font); font-size: 11px; font-weight: 600; line-height: 1.2; }
+.scp-ctx-nav { min-width: 240px; }
+.scp-ctx-nav-btn { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.scp-ctx-nav-btn > span:first-child { overflow-wrap: anywhere; min-width: 0; }
+.scp-ctx-token-count { flex-shrink: 0; font: 10px/1.4 var(--scp-font-mono, monospace); opacity: .7; white-space: nowrap; }
+.scp-ctx-nav-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px; padding: 10px 8px; }
+.scp-ctx-nav-summary small { flex-basis: 100%; font-size: 10px; color: var(--scp-text-muted); }
+.scp-ctx-nav-search { box-sizing: border-box; width: 100%; margin-bottom: 8px; }
+.scp-ctx-nav-btn.active { background: var(--scp-accent-bg); box-shadow: inset 3px 0 var(--scp-accent); }
+.scp-ctx-nav-prompt { padding-left: 22px; font-size: 10px; }
+.scp-ctx-nav-btn[hidden] { display: none; }
+@media (max-width: 600px) {
+    .scp-pm-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .scp-ctx-nav { min-width: 155px; width: 35%; }
+    .scp-ctx-nav-btn { flex-wrap: wrap; gap: 2px; }
 }

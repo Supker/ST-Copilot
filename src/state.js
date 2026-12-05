@@ -25,6 +25,8 @@ export const state = {
     tokenCountPromises: new Map()
 };
 
+export const messageSourceMeta = new WeakMap();
+
 export const DBG_STATE = {
     log: [],
     MAX: 3000,
@@ -37,5 +39,5 @@ export const DBG_SKIP = new Set([
     'customTheme','savedThemes','sessions','starredMessages',
     'stats','quickPromptSets','customSounds','completionSoundData',
     'quickPrompts','profiles','promptPresets','altGreetingIndices',
-    'windowBgUrl','customBackgrounds','memories'
+    'windowBgUrl','customBackgrounds','memories','lorebookGraph'
 ]);

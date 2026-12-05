@@ -7,8 +7,8 @@ import { EXT_DISPLAY } from '../constants.js';
 
 import { updateMsgCount } from '../ui/ui-chat.js';
 
-export function _attachmentId() { 
-    return `att_${Date.now()}_${Math.random().toString(36).slice(2,6)}`; 
+export function _attachmentId() {
+    return `att_${Date.now()}_${Math.random().toString(36).slice(2,6)}`;
 }
 
 export async function _processAttachmentsBeforeSend(atts, isPreview = false) {
@@ -47,16 +47,17 @@ export async function _processAttachmentsBeforeSend(atts, isPreview = false) {
 
 export function _mergeContent(baseText, atts) {
     if (!atts || !atts.length) return baseText;
-    const textParts = atts.filter(a => a.textContent).map(a => a.sendAsText ? a.textContent : `[Attached file "${a.name}"]\n${a.textContent}`);
+    // Only caption-converted images carry their own label; every other text must be fenced with the file name.
+    const textParts = atts.filter(a => a.textContent).map(a => (a.isImage && a.sendAsText) ? a.textContent : `[Attached file "${a.name}"]\n${a.textContent}\n[End of "${a.name}"]`);
     const textPrefix = textParts.join('\n\n');
-    
+
     let combinedText = '';
     if (textPrefix && baseText) combinedText = `${textPrefix}\n\n${baseText}`;
     else if (textPrefix) combinedText = textPrefix;
     else combinedText = baseText;
-    
+
     const imgBlocks = atts.filter(a => a.isImage && !a.sendAsText).map(a => ({ type: 'image_url', image_url: { url: a.dataUrl } }));
-    
+
     if (imgBlocks.length > 0) {
         return [...imgBlocks, { type: 'text', text: combinedText }];
     }
@@ -171,14 +172,14 @@ export async function _openTextLightbox(att) {
     _lightboxEl = overlay;
     const pre = document.createElement('pre');
     pre.className = 'scp-lightbox-text';
-    
+
     let text = att.textContent;
     if (!text && att.file) {
-        try { text = await att.file.text(); att.textContent = text; } 
+        try { text = await att.file.text(); att.textContent = text; }
         catch(e) { text = 'Error reading file.'; }
     }
     pre.textContent = text || 'Loading...';
-    
+
     overlay.appendChild(pre);
     document.body.appendChild(overlay);
     overlay.addEventListener('click', e => { if (e.target === overlay) { overlay.remove(); _lightboxEl = null; }});
@@ -193,7 +194,7 @@ export async function _addAttachments(files) {
             dataUrl = await _fileToDataUrl(file).catch(() => null);
             if (!dataUrl) continue;
         }
-        
+
         state.pendingAttachments.push({
             id: _attachmentId(),
             name: file.name, type: file.type, mimeType: file.type,
@@ -214,11 +215,11 @@ export function _setupAttachButton() {
         inp.type = 'file';
         inp.multiple = true;
         inp.accept = 'image/*,text/*,.pdf,.json,.txt,.md,.csv,.log,.js,.py,.html,.css';
-        inp.onchange = () => { 
+        inp.onchange = () => {
             if (inp.files?.length) {
                 const file = inp.files[0];
                 if (file.size > 25 * 1024 * 1024) _dbgAdd('ATTACHMENT_SIZE_EXCEEDED', { name: file.name, size: file.size });
-                _addAttachments(Array.from(inp.files)); 
+                _addAttachments(Array.from(inp.files));
             }
         };
         inp.click();

@@ -12,10 +12,12 @@ export async function loadRegexModule() {
     return _regexModule;
 }
 
-export async function applyRegexIfEnabled(text, isUser, depth) {
+export async function applyRegexIfEnabled(text, isUser, depth, checkCurrent) {
+    checkCurrent?.();
     if (!getEffectiveSettings().applyRegexToContext) return text;
+    const mod = await loadRegexModule();
+    checkCurrent?.();
     try {
-        const mod = await loadRegexModule();
         if (!mod?.getRegexedString) return text;
         const placement = isUser
             ? (mod.regex_placement?.USER_INPUT ?? 1)

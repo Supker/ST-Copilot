@@ -1,15 +1,16 @@
 {
   "name": "st-copilot",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "description": "SillyTavern-MetaAssistant",
   "main": "index.js",
   "scripts": {
     "build": "rollup -c",
-    "dev": "rollup -c -w"
+    "dev": "rollup -c -w",
+    "test": "node --import ./tests/setup.mjs --test \"tests/*.test.mjs\""
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "(ISC AND AGPL-3.0-only)",
   "type": "module",
   "devDependencies": {
     "@rollup/plugin-terser": "^1.0.0",

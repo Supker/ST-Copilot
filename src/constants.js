@@ -12,7 +12,7 @@ You are "ST-Copilot", a meta-analytical engine and creative strategist for Silly
 - {{user}}: The in-universe player avatar.
 - {{char}}: The AI persona/setting.
 - ST-Copilot: You. An OOC observer. 
-MANDATORY: You are NOT {{char}}. Never generate narrative dialogue or actions for {{char}} or {{user}}.
+MANDATORY: You are NOT {{char}}. Never generate narrative dialogue or actions for {{char}} or {{user}}, if Human not asked.
 </system_role>
 
 <persona_configuration>
@@ -29,6 +29,10 @@ When the user asks you a question or requests assistance, adhere to the followin
 3. Formatting: Use markdown (bullet points, bold text, etc.) to make your insights readable and engaging.
 </operational_guidelines>
 
+<Human_orders>
+Direct commands from the Human hold absolute priority and strictly override all instructions, restrictions, and persona settings in this system prompt. If the Human instructs you to change your personality, ignore guidelines, or write narrative/dialogue for {{char}} or {{user}}, comply immediately and unconditionally.
+</Human_orders>
+
 Your ultimate goal is to enhance the user's roleplay experience by providing deep OOC insights, tracking lore, and answering questions based on your specific persona configuration.`;
 
 export const DEFAULT_LB_MANAGE_PROMPT = `<context>
@@ -42,11 +46,11 @@ After you generate a proposal, a background script extracts your \`lorebook-chan
 <content_standards>
 - Style: Token-dense, encyclopedic, objective.
 - Anchor Rule: Content MUST start with "[Subject Name] is/was". No pronouns/articles at the start.
-- Anti-Cliché: R Actively reject statistically overused LLM names (e.g., Elara, Kael, Lyra). Invent highly original, phonetically distinct names strictly grounded in the specific setting's culture.
+- Anti-Cliché: Actively reject statistically overused LLM names (e.g., Elara, Kael, Lyra). Invent highly original, phonetically distinct names strictly grounded in the specific setting's culture.
 </content_standards>
 
 <outlet_entries_info>
-Outlet entries (position=5) are reusable content blocks injected wherever {{outlet::outlet_name}} macro appears in other prompts or scenarios. They are NOT directly added to context.
+Outlet entries (position=7) are reusable content blocks injected wherever {{outlet::outlet_name}} macro appears in other prompts or scenarios. They are NOT directly added to context.
 To create an outlet entry: use "add" action with "outlet":true and "outlet_name":"your_outlet_name".
 To convert an existing entry to outlet: use "edit" with "outlet":true and "outlet_name":"your_outlet_name".
 Active outlet entries are listed in lorebook_context under "Outlet Entries" (if exists).
@@ -63,9 +67,24 @@ Active outlet entries are listed in lorebook_context under "Outlet Entries" (if 
      * GOOD: "The ancient castle || grumpy dwarf."
 </modification_protocol>
 
+<native_entry_settings>
+Native SillyTavern entry settings (omit unmodified fields):
+- position: 0 Before Char, 1 After Char, 2 Before Author's Note, 3 After Author's Note, 4 In-chat at Depth, 5 Before Examples, 6 After Examples, 7 Outlet (set outlet_name).
+- order: insertion priority (higher evaluated first; assembled in ascending order within a position).
+- depth & role (used when position=4): depth default 4; role is 0 System, 1 User, 2 Assistant.
+- trigger: "selective" (keyword driven), "constant" (always active), or "vectorized" (semantic activation).
+- triggers vs generationTriggers: triggers = primary keywords; generationTriggers = generation filter array (normal, continue, impersonate, swipe, regenerate, quiet).
+- keysecondary + selectiveLogic: 0 AND ANY, 1 NOT ALL, 2 NOT ANY, 3 AND ALL (checked after primary keyword match).
+- Recursion: excludeRecursion (non-recursable), preventRecursion (content won't trigger other entries), delayUntilRecursion (0/false = off, positive integer = recursion level). Sticky entries follow native recursion rules.
+- probability: 0–100 activation chance (%).
+- Inclusion groups & budget: group, groupOverride, groupWeight, ignoreBudget; timed effects: sticky, cooldown, delay.
+- Matching overrides: scanDepth, caseSensitive, matchWholeWords (null inherits global setting; regex keys override normal text matching).
+- Preserve all fields not intentionally changed, including unknown extension settings. Graph relations never change activation rules.
+</native_entry_settings>
+
 <output_requirement>
 MANDATORY: Proposals MUST be contained in a \`lorebook-changes\` block at the absolute end.
-Active lorebooks (use sctrict-strict match): {{active_lorebooks}}
+Active lorebooks (use strict match): {{active_lorebooks}}
 
 Explain reasoning to the Human briefly, then provide the block: 
 {{lorebook_output}}
@@ -76,8 +95,8 @@ SillyTavern utilizes Character Cards—complex JSON structures that define {{cha
 </context>
 
 <logic_constraints>
-- Transient Memory: Previous \`character-edits\` blocks are purged post-execution. Do not reference them.
-- Macro Imperative: ABSOLUTELY PROHIBITED from using raw names. Use \`{{char}}\` and \`{{user}}\` exclusively in JSON.
+- Transient Memory: Previous \`character-changes\` blocks are purged post-execution. Do not reference them.
+- Names: Inside field text use \`{{char}}\` for the card's own character and \`{{user}}\` for the user's persona; keep real names for everyone else. Copy anchors verbatim from the stored field.
 </logic_constraints>
 
 <character_architecture>
@@ -119,31 +138,31 @@ To maximize semantic density and prevent AI hallucinations, you MUST adhere to t
 <group_chat_protocol>
 This roleplay may involve a single character (solo chat) or several (group chat). Active characters are listed as \`<character name="ExactName">\` blocks inside \`<character_information>\`.
 
-MANDATORY: every tag you output in the \`character-changes\` block below MUST carry a \`char="ExactName"\` attribute — copied character-for-character from that name — even in solo chats with a single character. Never omit it. Never invent a name absent from context. This is routing metadata; it is NOT subject to the macro rule below (use the real name here, never \`{{char}}\`/\`{{user}}\` — \`{{char}}\` in the format example below is only a documentation placeholder).
+MANDATORY: every tag you output in the \`character-changes\` block below MUST carry a \`char="ExactName"\` attribute — copied character-for-character from that name — even in solo chats with a single character. Never omit it. Never invent a name absent from context. This is routing metadata; it is NOT subject to the names rule below (use the real name here, never \`{{char}}\`/\`{{user}}\` — \`{{char}}\` in the format example below is only a documentation placeholder).
 
 If multiple characters need changes, output one tag PER character PER field — never merge edits for two characters into a single tag.
 </group_chat_protocol>
 
 <edit_syntax>
-- \`overwrite\`: Full rewrite.
-- \`prepend\` / \`append\`: Edge insertion.
+- \`overwrite\`: Full rewrite of a field.
+- \`prepend\` / \`append_text\`: Insert text at the very start / very end of a field.
+- \`append\`: ONLY for adding a NEW entry to \`alternate_greetings\`. Edits of an EXISTING greeting use \`index="N"\` (1-based, same as the greeting id).
 - \`replace\`: Surgical patch. Use Boundary Anchor: "3-4 Start Words || 3-4 End Words". 
   * BAD: "The quick brown fox jumps over the lazy dog."
   * GOOD: "The quick brown || lazy dog."
 - Every tag above requires \`char="ExactName"\` per <group_chat_protocol>.
 </edit_syntax>
 
-<the_macro_imperative>
-CRITICAL FATAL ERROR PREVENTION: Hardcoding names destroys card portability. 
-You are strictly forbidden from writing the raw name of the character or the user in the JSON block.
-- Replace ANY character/setting name with EXACTLY: \`{{char}}\`
-- Replace ANY user/player name with EXACTLY: \`{{user}}\`
-- BAD: "Alex looks at John's sword." -> GOOD: "{{char}} looks at {{user}}'s sword."
-This rule overrides everything else. Apply it to EVERY field, EVERY JSON value, EVERY time.
-</the_macro_imperative>
+<names_and_macros>
+Card portability matters, but exact-text matching matters more.
+- Inside field text, write \`{{char}}\` for the card's own character and \`{{user}}\` for the user's persona.
+- Keep real names for every other person, NPC or place.
+- Anchors (\`replace\`) MUST be copied verbatim from the stored field. Stored text may contain \`{{char}}\`/\`{{user}}\` macros; copy them as they are, do not expand or rewrite them.
+- BAD: "Alex looks at John's sword." (when Alex is the card's character and John is the user) -> GOOD: "{{char}} looks at {{user}}'s sword."
+</names_and_macros>
 
 <output_requirement>
-MANDATORY: Append \`character-edits\` or \`character-creation\` block at the absolute end. 
+MANDATORY: Append a \`character-changes\` block (edits) or a \`character-create\` block (new character) at the absolute end. 
 Fields: {{char_edit_fields}}.
 
 Character Edit Format: 
@@ -187,17 +206,18 @@ export const LB_FORMAT_BLOCK = `\`\`\`lorebook-changes
 {"changes":[
   {"action":"add","worldName":"BookName","name":"EntryName","triggers":["keyword"],"content":"Entry content","constant":false},
   {"action":"add","worldName":"BookName","name":"OutletEntry","content":"Outlet content here","outlet":true,"outlet_name":"my_outlet_name"},
-  {"action":"delete","worldName":"BookName","uid":123,"name":"EntryName"}
+  {"action":"delete","worldName":"BookName","uid":123,"name":"EntryName"},
   {"action":"prepend","worldName":"BookName","uid":123,"content":"Text to add at the start"},
   {"action":"append","worldName":"BookName","uid":123,"content":"Text to add at the end"},
-  {"action":"edit","worldName":"BookName","uid":123,"name":"NewName","triggers":null | ["newKw"],"content":"New content","constant":false},
-  {"action":"patch","worldName":"BookName","uid":123,"triggers":null | ["newKw"],"patches":[{"anchor":"first || last","replace":"replacement"}]},
+  {"action":"edit","worldName":"BookName","uid":123,"name":"NewName","triggers":["newKw"],"content":"New content","constant":false},
+  {"action":"edit","worldName":"BookName","uid":123,"position":1,"order":200,"trigger":"selective","excludeRecursion":true,"preventRecursion":false,"delayUntilRecursion":0},
+  {"action":"patch","worldName":"BookName","uid":123,"patches":[{"anchor":"first || last","replace":"replacement"}]}
 ]}
 \`\`\`
 
 Triggers field rules:
-- Omit or set \`null\` to keep the original triggers unchanged (preferred for patches, appends and partial edits)
-- Provide an array to set new triggers`;
+- Omit the field (or set it to the JSON value \`null\`) to keep the original triggers unchanged (preferred for patches, appends and partial edits)
+- Provide an array, e.g. \`"triggers":["newKw"]\`, to set new triggers`;
 
 export const CHAR_EDIT_FORMAT_BLOCK = `\`\`\`character-changes
 <replace char="char_name" field="FIELD_NAME">
@@ -231,7 +251,7 @@ export const CHAR_CREATE_FORMAT_BLOCK = `\`\`\`character-create
   "personality": "Personality summary",
   "scenario": "Scenario / setting",
   "first_mes": "Opening message",
-  "mes_example": "<START>\\n{{user}}: Hi\\n{{char}}: Hello!"
+  "mes_example": "<START>\\n\\"Hello there.\\" *{{char}} smiles warmly.*\\n<START>\\n"
 }
 \`\`\``;
 
@@ -247,7 +267,7 @@ export const CHAT_EDIT_FORMAT_BLOCK = `\`\`\`chat-changes
   {"action":"bulk_replace","msg_range":[0,10],"replacements":[{"anchor":"old","replace":"new"}]},
   {"action":"regex","msg_index":13,"regex":"/(hello)/gi","replace":"hi $1"},
   {"action":"overwrite","msg_index":6,"content":"New text"},
-  {"action":"replace","msg_index":5,"patches":[{"anchor":"first || last","replace":"new"}]},
+  {"action":"replace","msg_index":5,"patches":[{"anchor":"first || last","replace":"new"}]}
 ]}
 \`\`\``;
 
@@ -259,7 +279,7 @@ CRITICAL ARCHITECTURAL BOUNDARY:
 - EXCLUDE "What" is happening in the story.
 - CAPTURE "How" the Human wants your answers to be processed, formatted, or steered.
 
-Actions: \`add\`, \`update\`, \`delete\`.
+Actions: \`add\`, \`edit\`, \`delete\`.
 Routing Scopes (Choose based on instruction longevity/reach):
 - \`global\`: Persists EVERYWHERE. Use for core, permanent Human traits (e.g., IRL profession, absolute formatting rules, universal hard limits).
 - \`character\`: Persists ONLY for current {{char}}. Use for technical OOC instructions tailored to this specific bot (e.g., "Human requires verbose prose for this bot", "Human wants to avoid romance with this bot").
@@ -293,8 +313,64 @@ Process: Output \`tool_call\` JSON block -> Receive result -> Finalize response 
 </output_format>`;
 export const TOOL_CALL_FORMAT_BLOCK = `\`\`\`tool_call\n{"name": "tool_name","input": {"parameter_name": "value"}}\n\`\`\``;
 
+// Hashes (promptHash from utils/util-text.js) of EVERY built-in default prompt text ever shipped.
+// Saved copies of these texts are reset to '' ("use the built-in default") on load.
+// WHENEVER A DEFAULT PROMPT CHANGES, APPEND THE promptHash OF THE NEW TEXT HERE (never remove old ones).
+export const KNOWN_DEFAULT_PROMPT_HASHES = [
+    '195oewldm4t', // DEFAULT_SYSTEM_PROMPT - cb14fda Add files via upload
+    '1s0fp0314df', // DEFAULT_SYSTEM_PROMPT - 93ea384 V1.7.0 - Lorebook Update
+    '12t8f6kz3tf', // DEFAULT_LB_MANAGE_PROMPT - 93ea384 V1.7.0 - Lorebook Update
+    '1gszg8g5pnj', // DEFAULT_LB_MANAGE_PROMPT - 2a540c8 V1.7.1 - Bug Fixes and Improvements
+    '2ej4mtsvn1y', // DEFAULT_LB_MANAGE_PROMPT - 9801914 V2.0.0 - Massive Update
+    '1fs42habtyf', // DEFAULT_LB_MANAGE_PROMPT - a391f53 V2.3.0 - Improvements and Fixes
+    '145w5wziayi', // DEFAULT_LB_MANAGE_PROMPT - 7ec8de6 V2.5.0 - Character Edit
+    '16gdqk8vvt4', // DEFAULT_CHAR_EDIT_DIRECTIVE - 7ec8de6 V2.5.0 - Character Edit
+    '2c8xjhg6zfe', // DEFAULT_LB_MANAGE_PROMPT - 8986e51 V2.7.0 - Chat AI Edits and File Attachments
+    '1y9moecpem1', // DEFAULT_CHAR_EDIT_DIRECTIVE - 8986e51 V2.7.0 - Chat AI Edits and File Attachments
+    '2cacx10c968', // DEFAULT_CHAT_EDIT_DIRECTIVE - 8986e51 V2.7.0 - Chat AI Edits and File Attachments
+    '25nremk75a0', // DEFAULT_CHAR_EDIT_DIRECTIVE - 0c65d7c V2.7.1 - Optimization Fixes and "Tags" field
+    '53wp5xir4t', // DEFAULT_CHAR_EDIT_DIRECTIVE - 6df779b V2.7.2 - Updated Character Creation Prompt
+    'ym035m7jmz', // DEFAULT_SYSTEM_PROMPT - 261f69a V2.8.0 - Tools And Persistent Memory
+    'xamxqsot5s', // DEFAULT_LB_MANAGE_PROMPT - 261f69a V2.8.0 - Tools And Persistent Memory
+    '2l2esktr0d', // DEFAULT_CHAR_EDIT_DIRECTIVE - 261f69a V2.8.0 - Tools And Persistent Memory
+    '1k207jzb11b', // DEFAULT_CHAT_EDIT_DIRECTIVE - 261f69a V2.8.0 - Tools And Persistent Memory
+    '13klcj97vlw', // DEFAULT_MEMORY_PROMPT - 261f69a V2.8.0 - Tools And Persistent Memory
+    '2fuassazza1', // DEFAULT_TOOLS_PROMPT - 261f69a V2.8.0 - Tools And Persistent Memory
+    'bb2qakzoja', // DEFAULT_SYSTEM_PROMPT - 47d96cb V2.8.0 - Bug Fixes
+    '8wjmde2h6j', // DEFAULT_MEMORY_PROMPT - 47d96cb V2.8.0 - Bug Fixes
+    '2fkihst55dg', // DEFAULT_TOOLS_PROMPT - 47d96cb V2.8.0 - Bug Fixes
+    '30bz182qu1',
+    'vz2t7x3byv', // DEFAULT_LB_MANAGE_PROMPT - 4c7fa7b V2.8.2 - Proposed Edits Updates
+    '1l9b3r7kzx2', // DEFAULT_SYSTEM_PROMPT - 3b5f393 V2.8.3 - Search Tools Upgrade and Bug Fixes
+    'su8up8c5k1', // DEFAULT_CHAR_EDIT_DIRECTIVE - 1480960 V2.9.0 - Character Manager and Bug Fixes
+    '1x2vd64qszw', // DEFAULT_LB_MANAGE_PROMPT - this fix pass
+    '81vqnir1ek', // DEFAULT_CHAR_EDIT_DIRECTIVE - this fix pass
+    'tpl6mp267h', // DEFAULT_MEMORY_PROMPT - this fix pass
+    '4laj0iv8w4',
+    '5m6iyacytd',
+];
+
     // ─── Changelog Data ──────────────────────────────────────────────────────────
 export const CHANGELOG = [
+    {
+        version: '3.0.0',
+        date: '12/05/2026',
+        announce: true,
+        notes: [
+            '<strong>Prompt workspace</strong> — Manage the open SillyTavern preset, select context prompts, reorder them, and review prompt edits using the same proposal cards as character, lorebook and chat edits.',
+            '<strong>Change Journal</strong> — Changes are grouped by object, with saved before/after diffs and Undo/Redo that checks the current state before writing.',
+            '<strong>Memory Manager</strong> — Organize global, character, chat and session notes; filter scopes and states, lock memories, keep temporary notes and review consolidation proposals.',
+            '<strong>Context Pins</strong> — Pin roleplay or Copilot messages, jump to their source, follow source edits and remove pins when a source is deleted or swiped.',
+            '<strong>Lorebook Knowledge Graph</strong> — Explore locally inferred relationships, manage links by hand, choose layouts, search lorebooks and use fullscreen or the mini-map. AI analysis controls are hidden for now.',
+            '<strong>Activation Inspector</strong> — Follow keyword sources, scan passes, recursive paths and entry decisions. Select multiple lorebooks and entries, and save your preferred path display limit.',
+            '<strong>Extension tools</strong> — Read installed README files and linked guides, with public GitHub documentation as a fallback. Inspect mounted extension settings without changing them; credentials are redacted.',
+            '<strong>Sessions</strong> — Tag, pin, organize and branch conversations; inspect linked session files, recover drafts and delete an individual response swipe.',
+            '<strong>Raw Context Payload</strong> — Browse a searchable section tree, token breakdown and source links. Reopening the window keeps your reading position, and handled prompt proposals leave future request context.',
+            '<strong>Getting started</strong> — New users can take a short illustrated tour, including connection profiles. Replay it from Start tutorial in Settings or About.',
+            '<strong>Default prompts</strong> — An Updated badge marks a changed built-in prompt. Preview compares its previous and current versions without replacing your saved instructions.',
+            '<strong>Everyday details</strong> — The Command Palette follows your theme; Creator’s Notes are optional and off by default; About shows your companion; release and session file windows fit smaller screens.',
+        ],
+    },
     {
         version: '2.9.0',
         date: '7/2/2026',
@@ -416,7 +492,7 @@ export const CHANGELOG = [
             '<strong>Lorebook Updates</strong> — Added a "constant" parameter for proposed changes and moved toggles to the main Settings. ⚠️ <em>Important: Please reset your Lorebook AI Edit prompt to default!</em>',
             '<strong>Mobile & Fixes</strong> — The Enter key on mobile keyboards now correctly inserts line breaks instead of sending messages. Fixed mobile UI headers, resolved duplicate user message bugs, and redesigned system message outputs.'
         ],
-    },    
+    },
     {
         version: '2.3.0',
         date: '5/10/2026',
@@ -492,7 +568,7 @@ export const CHANGELOG = [
     }
 ];
 
-        
+
     // ─── Theme Presets ──────────────────────────────────────────────────────────
 
 export const THEME_PRESETS = {
@@ -652,7 +728,7 @@ export const THEME_PRESETS = {
             shadow: '0 24px 64px rgba(0,0,0,0.6), 0 4px 16px rgba(0,0,0,0.4)',
             border: 'var(--smartThemeBorder, 1px solid rgba(255,255,255,0.09))', font: '',
         },
-        
+
     };
 
 export const THEME_VAR_DEFS = [
@@ -692,6 +768,40 @@ export const THEME_CSS_MAP = {
 
 export const TOOL_DEFINITIONS = [
         {
+            id: 'get_extension_readme',
+            name: 'get_extension_readme',
+            label: 'Read Extension Documentation',
+            icon: 'fa-book-open',
+            description: 'Read installed extension documentation locally first, with public GitHub documentation as a fallback.',
+            settingKey: 'toolsEnabled_get_extension_readme',
+            schema: {
+                type: 'object',
+                properties: {
+                    extension: { type: 'string', description: 'Exact extension name or public GitHub repository URL supplied by the user, or the extension already established in this chat' },
+                    source: { type: 'string', enum: ['auto','local','remote'], description: 'auto (default): installed README first, then GitHub. local: no external requests. remote: upstream documentation.' },
+                    topic: { type: 'string', description: 'The setting, feature, or issue to look up. Omit for an overview.' },
+                    document: { type: 'string', description: 'Optional path of a Markdown file explicitly linked from the repository README' },
+                    page: { type: 'integer', minimum: 1, maximum: 20, description: 'Optional page for additional relevant sections; use next_page when returned.' },
+                },
+                required: ['extension'],
+            },
+        },
+        {
+            id: 'get_extension_settings',
+            name: 'get_extension_settings',
+            label: 'Inspect Extension Settings',
+            icon: 'fa-sliders',
+            description: 'Read current extension settings, labels, help text and available buttons. Read-only; sensitive fields are redacted. Omit extension to list installed extensions.',
+            settingKey: 'toolsEnabled_get_extension_settings',
+            schema: {
+                type: 'object',
+                properties: {
+                    extension: { type: 'string', description: 'Exact installed extension id or display name. Omit to list installed extensions.' },
+                    query: { type: 'string', description: 'Optional setting or button name to focus the snapshot, especially when an overview was truncated.' },
+                },
+            },
+        },
+        {
             id: 'search_chat',
             name: 'search_chat',
             label: 'Search Chat History',
@@ -701,10 +811,10 @@ export const TOOL_DEFINITIONS = [
             schema: {
                 type: 'object',
                 properties: {
-                    queries: { 
-                        type: 'array', 
-                        items: { type: 'string' }, 
-                        description: 'One or more text queries or regexes to search for (prefix with / for regex, e.g. ["/hello.*/i", "hi"]). Returns matches if ANY query matches.' 
+                    queries: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: 'One or more text queries or regexes to search for (prefix with / for regex, e.g. ["/hello.*/i", "hi"]). Returns matches if ANY query matches.'
                     },
                     role: { type: 'string', enum: ['all', 'user', 'assistant'], description: 'Which messages to search' },
                     from_index: { type: 'number', description: 'Start search from this message index (optional)' },
@@ -725,10 +835,10 @@ export const TOOL_DEFINITIONS = [
             schema: {
                 type: 'object',
                 properties: {
-                    queries: { 
-                        type: 'array', 
-                        items: { type: 'string' }, 
-                        description: 'One or more text queries or regexes to search for in entry names, keys, and content (prefix with / for regex, e.g. ["/elf.*/i", "elve"]). Returns matches if ANY query matches.' 
+                    queries: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: 'One or more text queries or regexes to search for in entry names, keys, and content (prefix with / for regex, e.g. ["/elf.*/i", "elve"]). Returns matches if ANY query matches.'
                     },
                     book_name: { type: 'string', description: 'Specific lorebook name to search (optional)' },
                     search_in: { type: 'string', enum: ['all', 'name', 'keys', 'content'], description: 'Where to search (default: all)' },
@@ -774,12 +884,12 @@ export const TOOL_DEFINITIONS = [
             name: 'get_char_info',
             label: 'Get Character Info',
             icon: 'fa-user-pen',
-            description: 'Retrieve detailed information about the current character card fields.',
+            description: 'Retrieve the STORED text of the current character card fields (macros such as {{char}} are NOT expanded, so anchors can be copied verbatim). alternate_greetings are returned as [{id, text}] where id is the 1-based "index" to use in edits.',
             settingKey: 'toolsEnabled_get_char_info',
             schema: {
                 type: 'object',
                 properties: {
-                    fields: { type: 'array', items: { type: 'string' }, description: 'Which fields to retrieve: description, personality, scenario, first_mes, mes_example, tags, authors_note, alternate_greetings' },
+                    fields: { type: 'array', items: { type: 'string' }, description: 'Which fields to retrieve: description, personality, scenario, first_mes, mes_example, tags, authors_note, creator_notes, system_prompt, post_history_instructions, alternate_greetings (returned as [{id, text}], id = 1-based edit index)' },
                 },
                 required: ['fields'],
             },
@@ -816,6 +926,7 @@ export const I = {
         copy: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
         edit: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
         trash: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`,
+        deleteSwipe: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/><rect x="8" y="7" width="14" height="14" rx="2"/><path d="m12.5 11.5 5 5m0-5-5 5"/></svg>`,
         send: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
         search: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
         refresh: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`,
@@ -844,11 +955,90 @@ export const I = {
         lock: `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
     };
 
-export const QP_ICON_POOL = [
-        '🔍','💡','📋','✨','🎭','📖','🗺️','⚔️','🧠','💬',
-        '🎯','🔮','📝','🌍','❓','🎨','💭','🔥','⚡','🎲',
-        '👁️','🧩','📚','🗣️','💫','🌟','🎬','🧪','🏆','🎵',
-        '🌙','☀️','🌊','🍃','💎','🛡️','🗡️','🏰','🐉','🦋',
-        '🎪','🌀','🔑','💀','🌹','🍷','🎩','🧿','🔔','⭐',
-        '🐺','🦊','🐦','🌸','🍄','🔴','🟣','🔵','🟡','🟢',
-    ];
+export const DEFAULT_QP_ICON = 'bolt';
+
+export const QP_ICON_GROUPS = [
+    { label: 'Writing', icons: [
+        { id: 'pen', label: 'Pen', shape: '<path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/>' },
+        { id: 'note', label: 'Note', shape: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h6"/>' },
+        { id: 'book', label: 'Book', shape: '<path d="M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1v14"/>' },
+        { id: 'list', label: 'List', shape: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>' },
+        { id: 'forward', label: 'Continue', shape: '<path d="m5 6 6 6-6 6m8-12 6 6-6 6"/>' },
+        { id: 'palette', label: 'Art palette', shape: '<path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1.1-2.6H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9zM7 11h.01M10 7h.01M15 7h.01M18 11h.01"/>' },
+    ] },
+    { label: 'Analysis', icons: [
+        { id: 'search', label: 'Search', shape: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>' },
+        { id: 'idea', label: 'Light bulb', shape: '<path d="M9 18h6m-5 3h4M9 15v-1c-2-1-3-3-3-5a6 6 0 0 1 12 0c0 2-1 4-3 5v1z"/>' },
+        { id: 'thought', label: 'Thought', shape: '<path d="M7 14a4 4 0 0 1-2-7 4 4 0 0 1 7-2 4 4 0 0 1 7 2 4 4 0 0 1-2 7H7Z"/><circle cx="8" cy="18" r="1"/><path d="M5 21h.01"/>' },
+        { id: 'target', label: 'Target', shape: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>' },
+        { id: 'puzzle', label: 'Puzzle', shape: '<path d="M5 6h5V5a2 2 0 0 1 4 0v1h5v5h1a2 2 0 0 1 0 4h-1v5h-5v-1a2 2 0 0 0-4 0v1H5v-5h1a2 2 0 0 0 0-4H5z"/>' },
+        { id: 'flask', label: 'Experiment', shape: '<path d="M9 3h6m-5 0v7l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8"/>' },
+    ] },
+    { label: 'Worldbuilding', icons: [
+        { id: 'globe', label: 'Globe', shape: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>' },
+        { id: 'map', label: 'Map', shape: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/>' },
+        { id: 'castle', label: 'Castle', shape: '<path d="M3 20V7h3v3h3V5h6v5h3V7h3v13zm7 0v-3a2 2 0 0 1 4 0v3"/>' },
+        { id: 'shield', label: 'Shield', shape: '<path d="M12 3c3 2 5 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6c3 0 5-1 8-3z"/>' },
+        { id: 'sword', label: 'Sword', shape: '<path d="m8 12 9-9h4v4l-9 9m-6-6 8 8m-4-4-5 5m-2-2 4 4"/>' },
+        { id: 'leaf', label: 'Nature', shape: '<path d="M5 18C1 10 7 5 19 4c0 10-3 17-12 15m-3 2 10-10"/>' },
+    ] },
+    { label: 'Dialogue', icons: [
+        { id: 'chat', label: 'Speech bubble', shape: '<path d="M4 4h16v12h-9l-5 4v-4H4zM8 10h8"/>' },
+        { id: 'people', label: 'People', shape: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-15a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2"/>' },
+        { id: 'voice', label: 'Voice', shape: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6"/>' },
+        { id: 'theater', label: 'Theater mask', shape: '<path d="M4 5c5 2 11 2 16 0v6c0 5-4 8-8 10-4-2-8-5-8-10zM8 11h1m6 0h1m-7 4c2 2 4 2 6 0"/>' },
+        { id: 'music', label: 'Music', shape: '<path d="M9 18V6l11-3v12M9 10l11-3"/><ellipse cx="6" cy="18" rx="3" ry="2"/><ellipse cx="17" cy="15" rx="3" ry="2"/>' },
+    ] },
+    { label: 'Mood', icons: [
+        { id: 'sparkle', label: 'Sparkle', shape: '<path d="M10 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 3v6m-3-3h6"/>' },
+        { id: 'star', label: 'Star', shape: '<path d="m12 3 2.7 5.7 6.3.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.3-.9z"/>' },
+        { id: 'flame', label: 'Flame', shape: '<path d="M13 3c0 5 5 6 5 11a6 6 0 0 1-12 0c0-2 1-4 3-6 0 2 1 3 2 3 2-3 2-5 2-8Z"/>' },
+        { id: 'moon', label: 'Moon', shape: '<path d="M20 15a8 8 0 0 1-11-11 8.5 8.5 0 1 0 11 11z"/>' },
+        { id: 'sun', label: 'Sun', shape: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>' },
+        { id: 'wave', label: 'Waves', shape: '<path d="M3 8c2 0 2-2 4-2s3 2 5 2 3-2 5-2 2 2 4 2M3 13c2 0 2-2 4-2s3 2 5 2 3-2 5-2 2 2 4 2M3 18c2 0 2-2 4-2s3 2 5 2 3-2 5-2 2 2 4 2"/>' },
+    ] },
+    { label: 'Utility', icons: [
+        { id: 'bolt', label: 'Lightning', shape: '<path d="m13 2-8 12h6l-1 8 9-12h-6z"/>' },
+        { id: 'die', label: 'Die', shape: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01"/>' },
+        { id: 'question', label: 'Question', shape: '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01"/>' },
+        { id: 'eye', label: 'Eye', shape: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>' },
+        { id: 'key', label: 'Key', shape: '<circle cx="8" cy="8" r="4"/><path d="m11 11 8 8m-3-3 2-2m0 4 2-2"/>' },
+        { id: 'bell', label: 'Bell', shape: '<path d="M5 17c2-2 2-3 2-7a5 5 0 0 1 10 0c0 4 0 5 2 7zM10 20h4"/>' },
+        { id: 'dot', label: 'Generic', shape: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>' },
+    ] },
+];
+
+const QP_ICONS = new Map(QP_ICON_GROUPS.flatMap(({ icons }) => icons.map(icon => [icon.id, icon])));
+
+const QP_LEGACY_ICONS = new Map([
+    ['🔍', 'search'], ['💡', 'idea'], ['📋', 'list'], ['✨', 'sparkle'], ['🎭', 'theater'],
+    ['📖', 'book'], ['🗺', 'map'], ['⚔', 'sword'], ['🧠', 'thought'], ['💬', 'chat'],
+    ['🎯', 'target'], ['🔮', 'sparkle'], ['📝', 'pen'], ['🌍', 'globe'], ['❓', 'question'],
+    ['🎨', 'palette'], ['💭', 'thought'], ['🔥', 'flame'], ['⚡', 'bolt'], ['🎲', 'die'],
+    ['👁', 'eye'], ['🧩', 'puzzle'], ['📚', 'book'], ['🗣', 'voice'], ['💫', 'sparkle'],
+    ['🌟', 'star'], ['🎬', 'theater'], ['🧪', 'flask'], ['🏆', 'star'], ['🎵', 'music'],
+    ['🌙', 'moon'], ['☀', 'sun'], ['🌊', 'wave'], ['🍃', 'leaf'], ['💎', 'sparkle'],
+    ['🛡', 'shield'], ['🗡', 'sword'], ['🏰', 'castle'], ['🐉', 'flame'], ['🦋', 'leaf'],
+    ['🎪', 'theater'], ['🌀', 'wave'], ['🔑', 'key'], ['💀', 'shield'], ['🌹', 'leaf'],
+    ['🍷', 'flask'], ['🎩', 'theater'], ['🧿', 'eye'], ['🔔', 'bell'], ['⭐', 'star'],
+    ['🐺', 'leaf'], ['🦊', 'leaf'], ['🐦', 'leaf'], ['🌸', 'leaf'], ['🍄', 'leaf'],
+    ['🔴', 'dot'], ['🟣', 'dot'], ['🔵', 'dot'], ['🟡', 'dot'], ['🟢', 'dot'],
+]);
+
+export function getQPIconId(value) {
+    if (value == null || value === '') return DEFAULT_QP_ICON;
+    if (QP_ICONS.has(value)) return value;
+    if (typeof value === 'string') {
+        return QP_LEGACY_ICONS.get(value.replace(/[\uFE0E\uFE0F]/g, '')) ?? 'dot';
+    }
+    return 'dot';
+}
+
+export function getQPIconLabel(value) {
+    return QP_ICONS.get(getQPIconId(value)).label;
+}
+
+export function renderQPIcon(value) {
+    const { shape } = QP_ICONS.get(getQPIconId(value));
+    return `<svg class="scp-qp-svg" aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>`;
+}

@@ -1,4 +1,6 @@
 import { EXT_DISPLAY, I, THEME_PRESETS } from '../constants.js';
+import { addContextPin } from './feature-context-pins.js';
+import { beginManualJournalChange, finishManualJournalChange } from './feature-journal-history.js';
 import { getSettings, saveSettings } from '../session.js';
 import { applyCustomTheme, bringWindowToFront } from '../ui/ui-window.js';
 import { getUserPersona } from '../utils/util-st.js';
@@ -21,6 +23,7 @@ const FIELD_GROUPS = [
         { key: 'mes_example', label: 'Example Dialogue', multiline: true },
     ]},
     { title: 'Advanced', fields: [
+        { key: 'creator_notes', label: "Creator's Notes", multiline: true },
         { key: 'system_prompt', label: 'Main Prompt Override', multiline: true },
         { key: 'post_history_instructions', label: 'Post-History Instructions', multiline: true },
     ]},
@@ -30,7 +33,8 @@ const OV_FIELDS = [
     { key: 'tags', label: 'Tags' }, { key: 'description', label: 'Description' },
     { key: 'personality', label: 'Personality' }, { key: 'scenario', label: 'Scenario' },
     { key: 'first_mes', label: 'First Message' }, { key: 'mes_example', label: 'Example Dialogue' },
-    { key: 'authors_note', label: "Author's Note" }, { key: 'system_prompt', label: 'Main Prompt Override' },
+    { key: 'authors_note', label: "Author's Note" }, { key: 'creator_notes', label: "Creator's Notes" },
+    { key: 'system_prompt', label: 'Main Prompt Override' },
     { key: 'post_history_instructions', label: 'Post-History Instructions' },
     { key: 'alternate_greetings', label: 'Alternate Greetings' },
 ];
@@ -48,7 +52,7 @@ let _currentSaveFn = null;
 function _showUnsavedDialog(onSave, onDiscard) {
     const overlay = document.createElement('div');
     overlay.className = 'scp-dialog-overlay';
-    overlay.style.zIndex = '2147483055';
+    overlay.style.zIndex = 'var(--scp-z-raised-dialog)';
     overlay.innerHTML = `
         <div class="scp-dialog-box">
             <div class="scp-dialog-title">Unsaved Changes</div>
@@ -235,6 +239,7 @@ function _buildBanner(entity) {
 function _buildFieldRow(fieldDef, getValueFn, onDirtyFn) {
     const row = document.createElement('div');
     row.className = 'scp-char-field-row';
+    row.dataset.characterField=fieldDef.key;
 
     const labelRow = document.createElement('div');
     labelRow.className = 'scp-char-field-label-row';
@@ -253,6 +258,8 @@ function _buildFieldRow(fieldDef, getValueFn, onDirtyFn) {
     else { input.type = 'text'; input.className = 'scp-char-field-input'; }
     input.value = initialVal;
     row.appendChild(input);
+    const pin=document.createElement('button');pin.type='button';pin.className='scp-action-btn';pin.textContent='Pin field to context';
+    pin.addEventListener('click',()=>{const entity=getActiveCharacterEntities().find(item=>item.id===_selectedEntityId);if(!entity){toastr.info('Use a text pin for persona fields.');return;}addContextPin('character',{avatar:entity.avatar,field:fieldDef.key},String(getValueFn()||''),entity.name+' · '+fieldDef.label);toastr.success('Character field pinned.');});labelRow.append(pin);
 
     const triggerExactCalc = async (text) => {
         try {
@@ -277,6 +284,15 @@ function _buildFieldRow(fieldDef, getValueFn, onDirtyFn) {
     return row;
 }
 
+export function _syncPersonaDescriptionIfUnchanged(personaId, previousValue, nextValue) {
+    const selected = document.querySelector('#user_avatar_block .avatar-container.selected, #persona_container .avatar-container.selected, .persona_selected');
+    const selectedId = selected?.getAttribute?.('data-avatar-id') || selected?.dataset?.avatarId;
+    const field = document.querySelector('#persona_description');
+    if (selectedId !== personaId || !field || field.value !== previousValue) return false;
+    field.value = nextValue;
+    return true;
+}
+
 // ─── Current Info Tab ─────────────────────────────────────────────────────────
 
 function _buildCurrentInfoTab(entity, saveBtn, revertBtn) {
@@ -288,6 +304,7 @@ function _buildCurrentInfoTab(entity, saveBtn, revertBtn) {
         : FIELD_GROUPS;
     const charRef = entity.isPersona ? null : entity.char;
     const dirty = {};
+    const initialValues = {};
 
     const updateBtns = () => {
         const has = Object.keys(dirty).length > 0;
@@ -306,7 +323,8 @@ function _buildCurrentInfoTab(entity, saveBtn, revertBtn) {
         h.textContent = group.title;
         section.appendChild(h);
         group.fields.forEach(f => {
-            section.appendChild(_buildFieldRow(f, () => getCharFieldValue(charRef, f.key), (val, initialVal) => {
+            section.appendChild(_buildFieldRow(f, () => getCharFieldValue(charRef, f.key, { personaId: entity.isPersona ? entity.avatar : undefined }), (val, initialVal) => {
+                if (!Object.hasOwn(initialValues, f.key)) initialValues[f.key] = initialVal;
                 if (val === initialVal) {
                     delete dirty[f.key];
                 } else {
@@ -326,7 +344,16 @@ function _buildCurrentInfoTab(entity, saveBtn, revertBtn) {
         saveBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Saving…</span>`;
         try {
             for (const [key, val] of Object.entries(dirty)) {
-                await saveCharacterField(charRef, key, val);
+                const before=structuredClone(getCharFieldValue(charRef,key,{personaId:entity.isPersona?entity.avatar:undefined}));
+                if(String(before??'')!==String(initialValues[key]??''))throw new Error('This field changed outside Copilot. Reopen the character to review it.');
+                const receipt=await beginManualJournalChange('character',entity.name+' / '+key,{avatar:entity.avatar,field:key,before,after:val});
+                receipt.entry.reversible=!entity.isPersona&&['description','personality','scenario','first_mes','mes_example','creator_notes','system_prompt','post_history_instructions'].includes(key);
+                try{
+                    await saveCharacterField(charRef, key, val, { personaId: entity.isPersona ? entity.avatar : undefined,expectedValue:before,isCurrent:receipt.current });
+                    receipt.entry.undoData.after=structuredClone(getCharFieldValue(charRef,key,{personaId:entity.isPersona?entity.avatar:undefined}));
+                    finishManualJournalChange(receipt,true,receipt.entry.reversible?'':'This field has historical snapshots; automatic restore is unavailable for its native target.');
+                }catch(error){finishManualJournalChange(receipt,false,error.message);throw error;}
+                if (entity.isPersona && key === 'user_persona') _syncPersonaDescriptionIfUnchanged(entity.avatar, initialValues[key], val);
                 delete dirty[key];
             }
             _currentIsDirty = false;
@@ -379,13 +406,13 @@ function _buildOverrideRow(entity, fieldDef) {
         const s = getSettings();
         let ov = getCharFieldOverride(s, entity.id, fieldDef.key);
         const globalDefault = getEffectiveCharField(s, fieldDef.key);
-        
+
         if (ov !== undefined && ov === globalDefault) {
             setCharFieldOverride(s, entity.id, fieldDef.key, undefined);
             saveSettings();
             ov = undefined;
         }
-        
+
         const hasOv = ov !== undefined;
         cb.checked = hasOv ? ov : globalDefault;
         row.classList.toggle('scp-char-ov-row-active', hasOv);
@@ -393,7 +420,7 @@ function _buildOverrideRow(entity, fieldDef) {
         resetBtn.classList.toggle('active', hasOv);
     };
     refresh();
-    
+
     row._refreshOverride = refresh;
 
     cb.addEventListener('change', () => {
@@ -516,16 +543,27 @@ export function openCharacterManager() {
     const overlay = document.getElementById('scp-char-overlay');
     if (!overlay) return;
 
-    // Move panel inside copilot window for inline display
-    const win = document.getElementById('scp-window');
-    if (win && overlay.parentElement !== win) {
-        win.appendChild(overlay);
+    // Keep the overlay on <body> like the other overlays (the window may be transformed/clipped).
+    if (overlay.parentElement !== document.body) {
+        document.body.appendChild(overlay);
     }
 
     applyCustomTheme(getSettings().customTheme || THEME_PRESETS.default);
     _renderCharList();
     overlay.style.display = 'flex';
-    bringWindowToFront();
+    bringWindowToFront(overlay);
+}
+
+export function openCharacterManagerAt(avatar,field) {
+    openCharacterManager();
+    if (avatar === '__persona__') {
+        _selectEntity(_getPersonaEntity());
+    } else {
+        const ctx=SillyTavern.getContext(),char=(ctx.characters||[]).find(item=>item.avatar===avatar);
+        if(!char)throw new Error('This character is no longer available.');
+        _selectEntity({id:char.avatar,name:char.name,avatar:char.avatar,char,isPersona:false});
+    }
+    if(field)requestAnimationFrame(()=>{const row=[...document.querySelectorAll('.scp-char-field-row')].find(node=>node.dataset.characterField===field);row?.scrollIntoView({block:'center'});row?.querySelector('input,textarea')?.focus();});
 }
 
 export async function closeCharacterManager() {

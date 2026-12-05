@@ -75,7 +75,7 @@ export function _dbgSetupGlobalErrorHandlers() {
 
 export function dbgDownload() {
     const ctx = SillyTavern.getContext();
-    
+
     let activeId = ctx.extensionSettings?.connectionManager?.selectedProfile;
     if (!activeId) {
         const domSelect = document.getElementById('connection_profiles');
@@ -86,7 +86,7 @@ export function dbgDownload() {
 
     let profiles = [];
     if (ctx.ConnectionManagerRequestService && typeof ctx.ConnectionManagerRequestService.getSupportedProfiles === 'function') {
-        profiles = ctx.ConnectionManagerRequestService.getSupportedProfiles();
+        try { profiles = ctx.ConnectionManagerRequestService.getSupportedProfiles(); } catch { profiles = []; }
     } else {
         profiles = ctx.extensionSettings?.connectionManager?.profiles || [];
     }

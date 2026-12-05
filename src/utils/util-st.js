@@ -1,15 +1,26 @@
 import { expandMacros } from '../session.js';
+import { promptHash } from './util-text.js';
+
+export function isHiddenCopilotPrompt(prompt) {
+    return ['Main Prompt', 'Post-History Instructions'].includes(prompt?.name) ||
+        (prompt?.system_prompt === true && ['main', 'jailbreak'].includes(prompt.identifier));
+}
+
+export function promptTextRevision(text) {
+    // Encode every nonprinting character before hashing so whitespace-only changes are visible.
+    return promptHash(JSON.stringify(text).replace(/\s/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+}
 
 export function getTagsForCharacter(char) {
     if (!char) return [];
     const ctx = SillyTavern.getContext();
     const avatar = char.avatar;
     if (!avatar) return [];
-    
+
     const tagMap = ctx.tagMap || {};
     const tagIds = tagMap[avatar];
     if (!Array.isArray(tagIds)) return [];
-    
+
     const allTags = ctx.tags || [];
     return tagIds.map(id => {
         const found = allTags.find(t => t.id === id);
@@ -21,10 +32,10 @@ export function getCharInfo() {
     const ctx = SillyTavern.getContext();
     const char = ctx.characters?.[ctx.characterId];
     if (!char) return null;
-    
+
     const d = char.data || {};
     const ov = ctx.chatMetadata?.character_overrides || {};
-    
+
     const get = (field, macro) => {
         if (ov[field]) return ov[field];
         if (macro) {
@@ -51,14 +62,14 @@ export function getCharInfo() {
     };
 }
 
-export function getUserPersona() {
+export function getUserPersona({ expand = true } = {}) {
     const ctx = SillyTavern.getContext();
-    
+
     try {
         let expanded = '';
-        if (typeof ctx.substituteParams === 'function') {
+        if (expand && typeof ctx.substituteParams === 'function') {
             expanded = ctx.substituteParams('{{persona}}');
-        } else if (typeof window.substituteParams === 'function') {
+        } else if (expand && typeof window.substituteParams === 'function') {
             expanded = window.substituteParams('{{persona}}');
         }
         if (expanded && expanded !== '{{persona}}') return expanded;
@@ -89,4 +100,58 @@ export function getUserPersona() {
 export function getAuthorsNote() {
     const ctx = SillyTavern.getContext();
     return ctx.chatMetadata?.note_prompt || ctx.authorsNote || ctx.authors_note || '';
+}
+export function getStRoleplayPrompts({ includeDisabled = false } = {}) {
+    try {
+        const ctx = SillyTavern.getContext();
+        const mainApi = ctx.mainApi || window.main_api || ctx.main_api;
+        if (mainApi === 'openai') {
+            const cc = ctx.chatCompletionSettings;
+            if (!cc || !Array.isArray(cc.prompts)) return { source: '', prompts: [] };
+            const entry = (cc.prompt_order || []).find(e => String(e?.character_id) === '100001');
+            if (!entry || !Array.isArray(entry.order)) return { source: '', prompts: [] };
+            const reportedPreset = cc.preset_settings_openai || ctx.getPresetManager?.('openai')?.getSelectedPresetName?.();
+            const preset = typeof reportedPreset === 'string' ? reportedPreset.trim() : '';
+            const byId = new Map(cc.prompts.filter(p => p && typeof p.identifier === 'string' && p.identifier).map(p => [p.identifier, p]));
+            const seen = new Set();
+            const prompts = [];
+            const ordered = includeDisabled ? [...entry.order, ...cc.prompts.filter(p => !entry.order.some(o => o.identifier === p.identifier)).map(p => ({ identifier: p.identifier, enabled: false }))] : entry.order;
+            for (const o of ordered) {
+                if (!o || (!includeDisabled && o.enabled === false)) continue;
+                const p = byId.get(o.identifier);
+                if (!p || isHiddenCopilotPrompt(p) || seen.has(p.identifier)) continue;
+                seen.add(p.identifier);
+                const content = typeof p.content === 'string' ? p.content : '';
+                if (p.marker !== true && !content.trim()) continue;
+                const marker = p.marker === true;
+                const name = p.name || p.identifier;
+                const role = p.role || 'system';
+                prompts.push({
+                    id: p.identifier, name, marker, role, enabled: o.enabled !== false, content: marker ? '' : content,
+                    settings: { ...structuredClone(p), enabled: o.enabled !== false,
+                        injection_position: p.injection_position ?? 0, injection_depth: p.injection_depth ?? 4,
+                        injection_order: p.injection_order ?? 100, injection_trigger: p.injection_trigger || [],
+                        forbid_overrides: !!p.forbid_overrides },
+                    key: JSON.stringify(['openai', preset, p.identifier]),
+                    stableSource: !!preset,
+                    sourceRevision: promptTextRevision(JSON.stringify([
+                        name, role, marker, content, p.injection_position ?? null, p.injection_depth ?? null,
+                        p.injection_order ?? null, p.injection_trigger ?? null, p.forbid_overrides ?? null,
+                    ])),
+                });
+            }
+            return { source: `Chat Completion preset${preset ? ` "${preset}"` : ''}`, prompts };
+        }
+        const sp = ctx.powerUserSettings?.sysprompt;
+        if (sp && sp.enabled && typeof sp.content === 'string' && sp.content.trim()) {
+            const preset = typeof sp.name === 'string' ? sp.name.trim() : '';
+            return { source: `Text Completion system prompt${preset ? ` "${preset}"` : ''}`,
+                prompts: [{
+                    id: 'sysprompt', name: preset || 'System Prompt', role: 'system', content: sp.content,
+                    key: JSON.stringify(['text', preset, 'sysprompt']), stableSource: !!preset,
+                    sourceRevision: promptTextRevision(JSON.stringify([sp.content, sp.post_history ?? null])),
+                }] };
+        }
+    } catch (_) {}
+    return { source: '', prompts: [] };
 }

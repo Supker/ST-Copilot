@@ -32,6 +32,7 @@
                         <button class="scp-sess-new-btn" id="scp-new-sess-btn">
                             ${I.plus}<span>New Session</span>
                         </button>
+                        <button class="scp-sess-new-btn" id="scp-session-storage-btn" type="button"><i class="fa-solid fa-box-archive"></i><span>Session files</span></button>
                         <div style="display:flex;gap:4px;padding:5px 5px 2px;border-top:var(--scp-border)">
                             <button class="scp-sess-new-btn" id="scp-export-sess-btn" style="color:var(--scp-text-muted);font-size:10px">
                                 <i class="fa-solid fa-file-export"></i><span>Export</span>
@@ -60,6 +61,8 @@
             <div class="scp-menu-panel" id="scp-menu-panel">
                 <button class="scp-menu-item" id="scp-menu-lb-item">${I.book}<span>Lorebook Manager</span></button>
                 <button class="scp-menu-item" id="scp-menu-char-item">${I.user}<span>Character Manager</span></button>
+                <button class="scp-menu-item" id="scp-menu-prompt-item"><i class="fa-solid fa-layer-group"></i><span>Prompt Manager</span></button>
+                <button class="scp-menu-item" id="scp-menu-journal-item"><i class="fa-solid fa-clock-rotate-left"></i><span>Change Journal</span></button>
             </div>
         </div>
     </div>
@@ -112,7 +115,7 @@
 </div>
 
 <div id="scp-dock-icon" class="scp-dock-icon" style="display:none" title="ST-Copilot — click to restore">
-    ${I.bot}<span class="scp-dock-pulse"></span>
+    ${I.bot}
 </div>
 
 <div id="scp-ctx-modal" class="scp-modal-overlay" style="display:none">
@@ -125,6 +128,7 @@
             <button class="scp-modal-tab active" data-tab="formatted">Formatted</button>
             <button class="scp-modal-tab" data-tab="json">JSON</button>
         </div>
+        <p id="scp-ctx-draft-note" class="scp-sp-hint scp-ctx-draft-note" hidden></p>
         <div class="scp-modal-body">
             <pre id="scp-ctx-formatted" class="scp-ctx-pre"></pre>
             <pre id="scp-ctx-json" class="scp-ctx-pre" style="display:none"></pre>
@@ -136,11 +140,47 @@
 </div>
 
 <div id="scp-changelog-modal" class="scp-modal-overlay" style="display:none">
-    <div class="scp-modal scp-changelog-modal-box">
+    <div class="scp-modal scp-changelog-modal-box" role="dialog" aria-modal="true" aria-label="What's New in ST-Copilot 3.0.0">
         <div class="scp-modal-header">
             <span style="display:flex;align-items:center;gap:8px">${I.starFill}<span style="color:var(--scp-text);font-size:13px;font-weight:600">What's New in ST-Copilot</span></span>
             <button class="scp-hbtn scp-hbtn-close" id="scp-changelog-close">${I.x}</button>
         </div>
         <div class="scp-modal-body scp-changelog-body" id="scp-changelog-body"></div>
     </div>
+</div>
+
+<div id="scp-pm-modal" class="scp-modal-overlay" style="display:none">
+    <section class="scp-modal scp-manager-window" role="dialog" aria-modal="true" aria-labelledby="scp-pm-title">
+        <div class="scp-modal-header"><span id="scp-pm-title"><i class="fa-solid fa-layer-group"></i> Prompt Manager</span>
+            <button type="button" class="scp-hbtn scp-hbtn-close" id="scp-pm-close" aria-label="Close Prompt Manager">${I.x}</button></div>
+        <div class="scp-manager-controls">
+            <div><strong id="scp-pm-profile">Active SillyTavern preset</strong><div class="scp-manager-note" id="scp-pm-scope-note"></div></div>
+            <button type="button" class="scp-action-btn" id="scp-pm-refresh">${I.refresh} Refresh</button>
+        </div>
+        <div class="scp-manager-filters" id="scp-pm-filters">
+            <input id="scp-pm-search" type="search" class="scp-sp-input" aria-label="Search preset prompts" placeholder="Search names or prompt text…" />
+            <select id="scp-pm-filter" class="scp-sp-select" aria-label="Filter prompts"><option value="all">All prompts</option><option value="included">Enabled</option><option value="excluded">Disabled</option><option value="editable">Editable</option></select>
+        </div>
+        <div class="scp-modal-body"><div id="scp-pm-editor"></div><div id="scp-pm-list"></div></div>
+        <div id="scp-pm-status" class="scp-manager-status" role="status" aria-live="polite"></div>
+    </section>
+</div>
+<div id="scp-storage-modal" class="scp-modal-overlay" style="display:none">
+    <section class="scp-modal scp-storage-dialog" role="dialog" aria-modal="true" aria-labelledby="scp-storage-title">
+        <div class="scp-modal-header"><span id="scp-storage-title"><i class="fa-solid fa-box-archive"></i> Session files</span><button type="button" class="scp-hbtn scp-hbtn-close" aria-label="Close session files" id="scp-storage-close">${I.x}</button></div>
+        <div id="scp-storage-body" class="scp-modal-body scp-storage-body"></div>
+    </section>
+</div>
+<div id="scp-journal-modal" class="scp-modal-overlay" style="display:none">
+    <section class="scp-modal scp-manager-window scp-journal-modal" role="dialog" aria-modal="true" aria-labelledby="scp-journal-title">
+        <div class="scp-modal-header"><span id="scp-journal-title"><i class="fa-solid fa-clock-rotate-left"></i> Change Journal</span>
+            <button type="button" class="scp-hbtn scp-hbtn-close" id="scp-journal-close" aria-label="Close Change Journal">${I.x}</button></div>
+        <div class="scp-manager-filters">
+            <input id="scp-journal-search" type="search" class="scp-sp-input" aria-label="Search journal" placeholder="Search changes…" />
+            <select id="scp-journal-state" class="scp-sp-select" aria-label="Filter by status"><option value="all">All statuses</option><option value="pending">Pending review</option><option value="applied">Applied</option><option value="requested">Save requested</option><option value="rejected">Rejected</option><option value="undone">Undone</option><option value="failed">Failed</option></select>
+            <select id="scp-journal-source" class="scp-sp-select" aria-label="Filter by source"><option value="all">All sources</option><option value="prompt">Prompts</option><option value="lorebook">Lorebook</option><option value="character">Characters</option><option value="chat-edit">Chat edits</option></select>
+        </div>
+        <div class="scp-modal-body"><div class="scp-journal-list" id="scp-journal-list"></div></div>
+        <div id="scp-journal-status" class="scp-manager-status" role="status"></div>
+    </section>
 </div>

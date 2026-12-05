@@ -296,12 +296,12 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
         const matches = pathStr.match(/[ML]([\d.]+),([\d.]+)/g) || [];
         return matches.map(m => { const [x, y] = m.slice(1).split(',').map(Number); return [x, y]; });
     };
-    
+
     let oldPts = parsePoints(prevLine.getAttribute('d') || '');
     if (oldPts.length === 0) {
         oldPts = points.map(p => [p[0], PT + cH]);
     }
-    
+
     const newPts = points;
 
     const oldDotEls = container.querySelectorAll('.scp-stats-dot');
@@ -314,7 +314,7 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
         circle.setAttribute('class', 'scp-stats-dot');
         circle.setAttribute('cx', p[0].toFixed(2));
         const startY = oldPts[i] ? oldPts[i][1] : (PT + cH);
-        circle.setAttribute('cy', startY.toString()); 
+        circle.setAttribute('cy', startY.toString());
         circle.setAttribute('r', '3');
         circle.setAttribute('fill', meta.color);
         circle.setAttribute('data-i', i);
@@ -327,7 +327,7 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
     const start = performance.now();
     const lerp = (a, b, t) => a + (b - a) * t;
     const ease = t => t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
-    
+
     const dotEls = Array.from(container.querySelectorAll('.scp-stats-dot'));
     const animFrame = (now) => {
         const t = ease(Math.min(1, (now - start) / DURATION));
@@ -335,10 +335,10 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
             const op = oldPts[i] || [np[0], PT + cH];
             return [lerp(op[0], np[0], t), lerp(op[1], np[1], t)];
         });
-        
+
         prevLine.setAttribute('d', buildLinePath(interpolated));
         prevArea.setAttribute('d', buildAreaPath(interpolated));
-        
+
         dotEls.forEach((d) => {
             const idx = parseInt(d.getAttribute('data-i') || '0');
             d.setAttribute('cy', interpolated[idx][1].toFixed(2));
@@ -347,7 +347,7 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
                 d.style.opacity = '1';
             }
         });
-        
+
         if (t < 1) requestAnimationFrame(animFrame);
         else dotEls.forEach(d => d.style.opacity = '1');
     };
@@ -355,7 +355,7 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
 
     const labelsEl = container.querySelector('.scp-stats-xlabels');
     if (labelsEl) labelsEl.innerHTML = xLabels;
-    
+
     if (svgEl2) {
         svgEl2.querySelectorAll('line[x1]').forEach(l => l.remove());
         svgEl2.querySelectorAll('text.scp-stats-axis-label').forEach(t => t.remove());
@@ -376,6 +376,21 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
     const tt = container.querySelector('#scp-stats-tt');
     if (!svgEl2 || !tt) return;
 
+    svgEl2._scpHoverCleanup?.();
+    let guide = svgEl2.querySelector('.scp-stats-hover-guide');
+    if (!guide) {
+        guide = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        guide.setAttribute('class', 'scp-stats-hover-guide');
+        svgEl2.appendChild(guide);
+    }
+    guide.setAttribute('y1', PT);
+    guide.setAttribute('y2', PT + cH);
+    guide.setAttribute('stroke', meta.color);
+    guide.setAttribute('stroke-width', '1');
+    guide.setAttribute('stroke-dasharray', '3 3');
+    guide.setAttribute('vector-effect', 'non-scaling-stroke');
+    guide.style.cssText = 'display:none;pointer-events:none;opacity:0.65';
+
     let hlDot = svgEl2.querySelector('.scp-stats-hl-dot');
     if (!hlDot) {
         hlDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -390,14 +405,20 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
 
     let _lastI = -1;
     let _rafTt = null;
-    
-    svgEl2.addEventListener('pointermove', e => {
+
+    svgEl2._scpHoverCleanup = () => {
+        if (_rafTt !== null) cancelAnimationFrame(_rafTt);
+        guide.style.display = 'none';
+        tt.style.display = 'none';
+        hlDot.style.display = 'none';
+    };
+    svgEl2.onpointermove = e => {
         if (_rafTt) return;
         _rafTt = requestAnimationFrame(() => {
             _rafTt = null;
             const r = svgEl2.getBoundingClientRect();
             const svgX = (e.clientX - r.left) / r.width * W;
-            
+
             let closestIdx = 0;
             let minDist = Infinity;
             for (let i = 0; i < buckets.length; i++) {
@@ -408,32 +429,39 @@ export function renderSVGChart(container, buckets, metricIdx, meta) {
 
             if (idx === _lastI) return;
             _lastI = idx;
-            
+
+            const pointX = px(idx).toFixed(2);
+            guide.setAttribute('x1', pointX);
+            guide.setAttribute('x2', pointX);
+            guide.style.display = '';
+
             const val = vals[idx];
             tt.style.display = '';
             tt.innerHTML = `<span class="scp-stats-tt-label">${escHtml(buckets[idx].label)}</span><span class="scp-stats-tt-val" style="color:${meta.color}">${_fmtNum(val)}</span>`;
-            
+
             const dotPxX = px(idx) / W * r.width;
             const dotPxY = py(val) / H * r.height;
             const ttW = 90;
             let left = dotPxX - ttW / 2;
             left = Math.max(0, Math.min(left, r.width - ttW));
-            
+
             tt.style.left = `${left}px`;
             tt.style.top = `${Math.max(0, dotPxY - 42)}px`;
 
-            hlDot.setAttribute('cx', px(idx).toFixed(2));
+            hlDot.setAttribute('cx', pointX);
             hlDot.setAttribute('cy', py(val).toFixed(2));
             hlDot.setAttribute('fill', meta.color);
             hlDot.style.display = '';
         });
-    });
-    
-    svgEl2.addEventListener('pointerleave', () => {
+    };
+
+    svgEl2.onpointerleave = () => {
+        if (_rafTt !== null) { cancelAnimationFrame(_rafTt); _rafTt = null; }
+        guide.style.display = 'none';
         tt.style.display = 'none';
         if (hlDot) hlDot.style.display = 'none';
         _lastI = -1;
-    });
+    };
 
     if ('ontouchstart' in window || window.innerWidth <= 900) {
         requestAnimationFrame(() => {

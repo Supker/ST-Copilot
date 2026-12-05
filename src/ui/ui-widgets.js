@@ -1,11 +1,12 @@
-import { CHANGELOG, EXT_DISPLAY, I, DEFAULT_CHAR_EDIT_DIRECTIVE, DEFAULT_LB_MANAGE_PROMPT, DEFAULT_CHAT_EDIT_DIRECTIVE, QP_ICON_POOL } from '../constants.js';
-import { getSettings, saveSettings, getCurrentSession, getBindingKey, isMessageStarred, toggleStarMessage, getStarredMessages } from '../session.js';
+import { CHANGELOG, EXT_DISPLAY, I, DEFAULT_CHAR_EDIT_DIRECTIVE, DEFAULT_LB_MANAGE_PROMPT, DEFAULT_CHAT_EDIT_DIRECTIVE, QP_ICON_GROUPS, getQPIconId, getQPIconLabel, renderQPIcon } from '../constants.js';
+import { getSettings, saveSettings, getCurrentSession, getActiveSession, isActiveSessionReady, getEffectiveSettings, getBindingKey, isMessageStarred, toggleStarMessage, getStarredMessages } from '../session.js';
 import { escHtml, showCustomDialog, copyText, autoResize } from '../utils/util-dom.js';
 import { _dbgAdd } from '../utils/util-debug.js';
 import { recordStat, SM } from '../features/feature-stats.js';
-import { _processAttachmentsBeforeSend } from '../features/feature-attachments.js';
-import { assembleMessages } from '../api.js';
+import { assembleDraftMessages, captureAssemblyCheck, draftPreviewNote, prepareDraft } from '../api.js';
 import { state } from '../state.js';
+import { enhanceContextInspector } from './ui-context-inspector.js';
+import { bringWindowToFront } from './ui-window.js';
 
 // ─── Quick Prompts ───────────────────────────────────────────────────────────
 
@@ -20,10 +21,11 @@ export function renderQuickPromptsBar() {
     bar.innerHTML = '';
     for (const qp of prompts) {
         const btn = document.createElement('button');
+        btn.type = 'button';
         btn.className = 'scp-qp-chip';
         const truncTitle = qp.text.length > 100 ? qp.text.slice(0, 100) + '…' : qp.text;
         btn.title = truncTitle;
-        btn.innerHTML = `<span class="scp-qp-icon">${escHtml(qp.icon || '⚡')}</span><span class="scp-qp-label">${escHtml(qp.label || '')}</span>`;
+        btn.innerHTML = `<span class="scp-qp-icon">${renderQPIcon(qp.icon)}</span><span class="scp-qp-label">${escHtml(qp.label || '')}</span>`;
         btn.addEventListener('click', () => {
             const input = document.getElementById('scp-input');
             if (!input) return;
@@ -43,43 +45,120 @@ export function renderQuickPromptsBar() {
     if (toggleBtn) toggleBtn.classList.toggle('active', s.quickPromptsVisible);
 }
 
-let _qpIconPickerEl = null;
+const QP_ICON_PICKER_ID = 'scp-qp-icon-picker';
+let activeQPIconPicker = null;
 
-export function showQPIconPicker(anchorEl, currentIcon, onSelect) {
-    if (_qpIconPickerEl && _qpIconPickerEl.__anchor === anchorEl) { 
-        _qpIconPickerEl.remove(); 
-        _qpIconPickerEl = null; 
-        return; 
-    }
-    if (_qpIconPickerEl) { _qpIconPickerEl.remove(); _qpIconPickerEl = null; }
-    
+export function closeQPIconPicker(restoreFocus = false) {
+    if (!activeQPIconPicker) return;
+    const { pop, anchor, listeners } = activeQPIconPicker;
+    activeQPIconPicker = null;
+    listeners.abort();
+    anchor.setAttribute('aria-expanded', 'false');
+    anchor.removeAttribute('aria-controls');
+    pop.remove();
+    if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+}
+
+export function showQPIconPicker(anchor, currentIcon, onSelect) {
+    const alreadyOpen = activeQPIconPicker?.anchor === anchor;
+    closeQPIconPicker(alreadyOpen);
+    if (alreadyOpen) return;
+
+    const overlay = anchor.closest('.scp-settings-overlay');
+    if (!overlay) return;
+    const settingsBody = anchor.closest('.scp-sp-body');
     const pop = document.createElement('div');
+    pop.id = QP_ICON_PICKER_ID;
     pop.className = 'scp-qp-icon-picker';
-    pop.__anchor = anchorEl;
+    pop.setAttribute('role', 'group');
+    pop.setAttribute('aria-label', 'Quick Prompt icons');
+    const selectedId = getQPIconId(currentIcon);
+    const options = [];
+    let selectedButton;
 
-    for (const emoji of QP_ICON_POOL) {
-        const btn = document.createElement('button');
-        btn.className = `scp-qp-icon-option${emoji === currentIcon ? ' active' : ''}`;
-        btn.textContent = emoji;
-        btn.addEventListener('click', () => { onSelect(emoji); pop.remove(); _qpIconPickerEl = null; });
-        pop.appendChild(btn);
-    }
-    document.body.appendChild(pop);
-    _qpIconPickerEl = pop;
-    const rect = anchorEl.getBoundingClientRect();
-    pop.style.cssText = `position:fixed;z-index:2147483060;top:${rect.bottom + 4}px;left:${rect.left}px`;
-    requestAnimationFrame(() => {
-        const pr = pop.getBoundingClientRect();
-        if (pr.right > window.innerWidth - 8) pop.style.left = `${window.innerWidth - pr.width - 8}px`;
-        if (pr.bottom > window.innerHeight - 8) pop.style.top = `${rect.top - pr.height - 6}px`;
-    });
-    const onOut = e => {
-        if (!pop.contains(e.target) && e.target !== anchorEl) {
-            pop.remove(); _qpIconPickerEl = null;
-            document.removeEventListener('mousedown', onOut, true);
+    for (const { label, icons } of QP_ICON_GROUPS) {
+        const group = document.createElement('div');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', label);
+        const heading = document.createElement('div');
+        heading.className = 'scp-qp-icon-heading';
+        heading.textContent = label;
+        heading.setAttribute('aria-hidden', 'true');
+        const grid = document.createElement('div');
+        grid.className = 'scp-qp-icon-grid';
+        for (const { id, label: name } of icons) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'scp-qp-icon-option';
+            btn.title = name;
+            btn.setAttribute('aria-label', name);
+            btn.setAttribute('aria-pressed', String(id === selectedId));
+            btn.innerHTML = renderQPIcon(id);
+            if (id === selectedId) selectedButton = btn;
+            options.push(btn);
+            btn.addEventListener('click', () => {
+                closeQPIconPicker(true);
+                onSelect(id);
+            });
+            grid.appendChild(btn);
         }
+        group.append(heading, grid);
+        pop.appendChild(group);
+    }
+
+    // A direct child shares the settings theme and stacking layer, outside the clipped panel.
+    overlay.appendChild(pop);
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    activeQPIconPicker = { pop, anchor, listeners };
+    anchor.setAttribute('aria-expanded', 'true');
+    anchor.setAttribute('aria-controls', pop.id);
+
+    const position = () => {
+        const margin = 8;
+        const gap = 4;
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const rect = anchor.getBoundingClientRect();
+        const clip = settingsBody?.getBoundingClientRect() ?? { left: 0, right: width, top: 0, bottom: height };
+        const left = Math.max(rect.left, clip.left, 0);
+        const right = Math.min(rect.right, clip.right, width);
+        const top = Math.max(rect.top, clip.top, 0);
+        const bottom = Math.min(rect.bottom, clip.bottom, height);
+        if (right <= left || bottom <= top) {
+            closeQPIconPicker();
+            return false;
+        }
+
+        const below = height - bottom - gap - margin;
+        const above = top - gap - margin;
+        const placeBelow = pop.scrollHeight <= below || below >= above;
+        pop.style.maxHeight = `${Math.max(0, placeBelow ? below : above)}px`;
+        pop.style.left = `${Math.max(margin, Math.min(left, width - pop.offsetWidth - margin))}px`;
+        pop.style.top = `${placeBelow ? bottom + gap : top - pop.offsetHeight - gap}px`;
+        return true;
     };
-    setTimeout(() => document.addEventListener('mousedown', onOut, true), 0);
+    if (!position()) return;
+    window.addEventListener('resize', position, { signal });
+    document.addEventListener('scroll', e => {
+        if (!pop.contains(e.target)) position();
+    }, { capture: true, signal });
+    document.addEventListener('pointerdown', e => {
+        if (!pop.contains(e.target) && !anchor.contains(e.target)) closeQPIconPicker();
+    }, { capture: true, signal });
+    document.addEventListener('focusin', e => {
+        if (!pop.contains(e.target) && e.target !== anchor) closeQPIconPicker();
+    }, { signal });
+    pop.addEventListener('keydown', e => {
+        const leaving = e.key === 'Tab' && (e.shiftKey ? options[0] : options.at(-1)) === e.target;
+        if (e.key !== 'Escape' && !leaving) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeQPIconPicker(true);
+    });
+    const initialFocus = selectedButton || options[0];
+    initialFocus.focus({ preventScroll: true });
+    initialFocus.scrollIntoView({ block: 'nearest' });
 }
 
 // ─── Preset Dropdown ───────────────────────────────────────────
@@ -177,8 +256,9 @@ export function openPresetDropdown(triggerEl, groups, onSelect, opts = {}) {
     document.body.appendChild(panel);
 
     const rect = triggerEl.getBoundingClientRect();
-    panel.style.cssText += `;position:fixed;z-index:2147483060;top:${rect.bottom + 5}px;left:${rect.left}px;max-width:calc(100vw - 16px)`;
-    requestAnimationFrame(() => {
+    panel.style.cssText += `;position:fixed;top:${rect.bottom + 5}px;left:${rect.left}px;max-width:calc(100vw - 16px)`;
+    const scheduleScroll = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+    scheduleScroll(() => {
         const pr = panel.getBoundingClientRect();
         if (pr.right > window.innerWidth - 8) panel.style.left = `${window.innerWidth - pr.width - 8}px`;
         if (pr.bottom > window.innerHeight - 8) panel.style.top = `${rect.top - pr.height - 5}px`;
@@ -356,7 +436,7 @@ export function buildQPSetManager(containerEl, onSetLoaded) {
             name,
             value: name,
             preview: `${(s.quickPromptSets[name] || []).length} prompts: ` +
-                (s.quickPromptSets[name] || []).map(q => `${q.icon || '⚡'} ${q.label}`).join(', ').slice(0, 80),
+                (s.quickPromptSets[name] || []).map(q => `${q.label || getQPIconLabel(q.icon)}`).join(', ').slice(0, 80),
             badge: name === s.activeQuickPromptSet ? 'active' : null,
         }));
         return [{ label: items.length ? 'Saved Sets' : null, items }];
@@ -538,7 +618,7 @@ export function playCompletionSound(force = false) {
         } catch (_) {}
         return;
     }
-    
+
     if (_SOUND_PRESETS[soundType] && soundType !== 'none') {
         _synthSound(soundType, vol);
     }
@@ -570,7 +650,13 @@ export function buildChangelogHTML() {
             `</div>`;
     }
 
-    return `<div class="scp-cl-current">
+    const celebration = current.version === '3.0.0' ? `<section class="scp-release-hero">
+        <span class="scp-release-eyebrow">The next chapter</span>
+        <h2>ST-Copilot <span>3.0.0</span></h2>
+        <p>Your worlds. Your prompts. Your creative companion.</p>
+        <div class="scp-release-highlights"><span><i class="fa-solid fa-brain"></i> Memory, organized</span><span><i class="fa-solid fa-layer-group"></i> Prompt workspace</span><span><i class="fa-solid fa-diagram-project"></i> Connected worlds</span></div>
+    </section>` : '';
+    return `${celebration}<div class="scp-cl-current">
         <div class="scp-cl-version-badge">✦ Version ${escHtml(current.version)} ${current.date ? '· ' + escHtml(current.date) : ''}</div>
         <div class="scp-cl-notes"><ul>${notesHTML}</ul></div>
     </div>${historyHTML}`;
@@ -582,7 +668,7 @@ export function openChangelog() {
     const body = document.getElementById('scp-changelog-body');
     if (body) body.innerHTML = buildChangelogHTML();
     modal.style.display = 'flex';
-    import('./ui-window.js').then(m => m.bringWindowToFront());
+    import('./ui-window.js').then(m => { if (modal.style.display !== 'none') m.bringWindowToFront(modal); });
 }
 
 export function closeChangelog() {
@@ -620,7 +706,7 @@ export function renderFavoritesPanel() {
 
     const starredIds = getStarredMessages();
     const session = getCurrentSession();
-    const starred = session.messages.filter(m => starredIds.includes(m.id));
+    const starred = (session?.messages || []).filter(m => starredIds.includes(m.id));
 
     listEl.querySelectorAll('.scp-fav-item').forEach(el => el.remove());
 
@@ -658,7 +744,8 @@ export function renderFavoritesPanel() {
             const msgEl = document.querySelector(`.scp-msg[data-id="${msg.id}"]`);
             if (!msgEl) return;
             msgEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            requestAnimationFrame(() => {
+            const scheduleScroll = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+    scheduleScroll(() => {
                 msgEl.classList.remove('scp-msg-flash');
                 void msgEl.offsetWidth;
                 msgEl.classList.add('scp-msg-flash');
@@ -701,9 +788,9 @@ export function closeFavoritesPanel() {
 
 // ─── Context Inspector ──────────────────────────────────────────────────────
 
-export function _highlightContextText(raw) {
+export function _highlightContextText(raw, anchors = new Map()) {
     const masterRe = /(```[\s\S]*?(?:```|$))|(`[^`\n]*`)|(<\/?([\w:{}_-]+)[^>]*>|<!--[\s\S]*?-->)|(\{\{[^}\n]+\}\})/gi;
-    
+
     let m;
     masterRe.lastIndex = 0;
     let tempEvents = [];
@@ -744,19 +831,24 @@ export function _highlightContextText(raw) {
 
     const events = [];
     for (const ev of tempEvents) {
-        if (ev.type === 'tag' && !validTags.has(ev.start)) continue;
+        if (ev.type === 'tag' && !validTags.has(ev.start)) {
+            if (anchors.has(ev.start)) events.push([ev.start, ev.end, 'plain', ev.match]);
+            continue;
+        }
         events.push([ev.start, ev.end, ev.type, ev.match, ev.tagName]);
     }
 
-    let html = '', last = 0;
+    const parts = [];
+    let last = 0;
     const KNOWN = new Set(['system_prompt','character_information','characters','character','lorebook_context','st_system_prompt','persistent_memory','summary_context','lorebook_management','character_management','chat_messages_editing','roleplay_context','entity_definitions','persona_configuration','operational_guidelines','{{user}}_persona', 'tool_calls_system', 'memory_system']);
     let currentDepth = 0;
     let emittedAnchors = new Set();
 
     for (const [start, end, type, match, tagName] of events) {
         if (start < last) continue;
-        html += escHtml(raw.slice(last, start));
-        
+        if (start > last) parts.push(escHtml(raw.slice(last, start)));
+        if (anchors.has(start)) parts.push(`<span id="${anchors.get(start)}" class="scp-ctx-anchor"></span>`);
+
         if (type === 'tag') {
             const isClose = match.startsWith('</');
             const isSelfClose = match.endsWith('/>');
@@ -774,212 +866,285 @@ export function _highlightContextText(raw) {
             }
 
             if (!isClose && !isComment && !isSelfClose && tagName) {
-                if (KNOWN.has(tagName) || tagName.endsWith('_persona')) {
+                if (!anchors.size && (KNOWN.has(tagName) || tagName.endsWith('_persona'))) {
                     if (!emittedAnchors.has(tagName)) {
                         emittedAnchors.add(tagName);
-                        html += `<span id="scp-ctx-sec-${tagName}" class="scp-ctx-anchor"></span>`;
+                        parts.push(`<span id="scp-ctx-sec-${tagName}" class="scp-ctx-anchor"></span>`);
                     }
                 }
             }
-            
+
             const depthClass = Math.min(applyDepth, 5);
-            html += `<span class="scp-ctx-hl-tag scp-ctx-hl-tag-d${depthClass}">${escHtml(match)}</span>`;
+            parts.push(`<span class="scp-ctx-hl-tag scp-ctx-hl-tag-d${depthClass}">${escHtml(match)}</span>`);
         } else if (type === 'macro') {
-            html += `<span class="scp-ctx-hl-macro">${escHtml(match)}</span>`;
-        } else if (type === 'code_block' || type === 'inline_code') {
-            html += escHtml(match);
+            parts.push(`<span class="scp-ctx-hl-macro">${escHtml(match)}</span>`);
+        } else if (type === 'code_block' || type === 'inline_code' || type === 'plain') {
+            parts.push(escHtml(match));
         }
         last = end;
     }
-    html += escHtml(raw.slice(last));
-    return html;
+    if (last < raw.length) parts.push(escHtml(raw.slice(last)));
+    return parts.join('');
 }
 
-export function _buildContextInspectorHTML(messages) {
-    const SECTION_LABELS = {
-        'system_prompt': 'System Prompt', 
-        'persistent_memory': 'Persistent Memory',
-        'lorebook_context': 'Lorebook', 
-        'characters': 'Characters',
-        '{{user}}_persona': 'User Persona',
-        'memory_system': 'Memory Management',
-        'lorebook_management': 'Lorebook Management',
-        'character_management': 'Character Management',
-        'chat_messages_editing': 'Chat Management',
-        'tool_calls_system': 'Tool Calls'
+export function contextNavigationSections(raw, prefix = 'scp-ctx') {
+    const labels = {
+        system_prompt: 'Copilot system prompt', st_roleplay_prompt: 'SillyTavern preset prompts',
+        persistent_memory: 'Persistent memory', lorebook_context: 'Lorebook context', installed_extensions: 'Installed extensions',
+        character_information: 'Character information', characters: 'Characters', user_persona: 'User persona',
+        memory_system: 'Memory instructions', lorebook_management: 'Lorebook editing instructions',
+        character_management: 'Character editing instructions', chat_messages_editing: 'Chat editing instructions',
+        prompt_management: 'Prompt editing instructions', tool_calls_system: 'Tools',
+        roleplay_context: 'Roleplay chat', summary_context: 'Summary',
+        context_pins: 'Context Pins', chat_group_members: 'Group members', copilot_context_policy: 'Context and review policy', branch_context: 'Conversation branch',
     };
-    const KNOWN_SECS = new Set(Object.keys(SECTION_LABELS));
-    const ALIASES = {
-        'character_information': 'characters',
-        'character': 'characters'
-    };
-    const DISPLAY_ORDER = [
-        'system_prompt',
-        'persistent_memory',
-        'lorebook_context',
-        'characters',
-        '{{user}}_persona',
-        'memory_system',
-        'lorebook_management',
-        'character_management',
-        'chat_messages_editing',
-        'tool_calls_system'
-    ];
+    const sections = [], stack = [];
+    // A section belongs to the exact span in the payload. Repeated tags get distinct anchors.
+    const tokens = /```[\s\S]*?```|<([\w:{}_-]+)\b([^>]*?)(\/?)>|<\/([\w:{}_-]+)\s*>/g;
+    for (const token of raw.matchAll(tokens)) {
+        if (token[0].startsWith('```')) continue;
+        const [, open, attributes, selfClose, close] = token;
+        if (open) {
+            const parent = stack.at(-1);
+            const isPrompt = open === 'prompt' && parent?.tag === 'st_roleplay_prompt';
+            const label = labels[open] || (isPrompt ? readXmlAttribute(attributes,'name') || 'Preset prompt' : null);
+            const section = label && (!parent || parent.tag === 'modules' || isPrompt || open === 'user_persona')
+                ? { start: token.index, end: token.index + token[0].length, label, id: prefix + '-s' + sections.length, nested: isPrompt } : null;
+            if (section) sections.push(section);
+            if (!selfClose) stack.push({ tag: open, section });
+        } else if (close) {
+            const index = stack.findLastIndex(item => item.tag === close);
+            if (index < 0) continue;
+            const [item] = stack.splice(index);
+            if (item.section) item.section.end = token.index + token[0].length;
+        }
+    }
+    return sections.map(section => ({ ...section, tokens: Math.ceil((section.end - section.start) / 3.5) }));
+}
 
-    let navHtml = '', bodyHtml = '';
-    let seenSections = new Set();
-    
+const inspectorBlockCache = new Map();
+let inspectorCacheSize = 0;
+function inspectorBlock(raw, blockId) {
+    const cached = inspectorBlockCache.get(raw);
+    if (cached?.blockId === blockId) return cached;
+    const sections = contextNavigationSections(raw, blockId);
+    const value = { blockId, sections, highlighted: _highlightContextText(raw, new Map(sections.map(section => [section.start, section.id]))) };
+    if (cached) { inspectorBlockCache.delete(raw); inspectorCacheSize -= raw.length; }
+    if (raw.length <= 1_000_000) {
+        inspectorBlockCache.set(raw, value);
+        inspectorCacheSize += raw.length;
+        while (inspectorBlockCache.size > 24 || inspectorCacheSize > 2_000_000) {
+            const oldest = inspectorBlockCache.keys().next().value;
+            inspectorBlockCache.delete(oldest); inspectorCacheSize -= oldest.length;
+        }
+    }
+    return value;
+}
+
+export function _buildContextInspectorHTML(messages, sectionsById = new Map()) {
+    let navHtml = '', bodyHtml = '', total = 0;
+    const tokenBadge = count => `<span class="scp-ctx-token-count">~${count.toLocaleString('en-US')} tkns</span>`;
     messages.forEach((msg, idx) => {
-        let raw = Array.isArray(msg.content)
-            ? msg.content.map(p => p.type === 'text' ? p.text : '[Image]').join('\n')
-            : (msg.content || '');
-
-        let displayRole = msg.role;
-        if (msg.role === 'user' && raw.includes('"type": "system_notification"')) {
-            displayRole = 'system';
-        }
-
-        const LABELS = { system:'■ SYSTEM', user:'▶ USER', assistant:'◀ ASSISTANT' };
-        const label = (LABELS[displayRole] || displayRole) + (idx > 0 ? ` #${idx}` : '');
-        const blockId = `scp-ctx-b${idx}`;
-
-        navHtml += `<button class="scp-ctx-nav-btn scp-ctx-nav-${displayRole}" data-t="${blockId}">${escHtml(label)}</button>`;
-
-        if (msg.role === 'system') {
-            const tagRe = /<([\w:{}_-]+)[^>]*>/g;
-            let tm;
-            tagRe.lastIndex = 0;
-            let foundMain = [];
-            let foundModules = [];
-
-            while ((tm = tagRe.exec(raw)) !== null) {
-                let rawTag = tm[1];
-                let tag = ALIASES[rawTag] ? ALIASES[rawTag] : rawTag;
-                
-                const isUserPersona = tag === '{{user}}_persona' || tag.endsWith('_persona');
-                const key = isUserPersona ? '{{user}}_persona' : tag;
-
-                if ((KNOWN_SECS.has(key) || isUserPersona) && !seenSections.has(key)) {
-                    seenSections.add(key);
-                    const secLabel = SECTION_LABELS[key] || (isUserPersona ? 'User Persona' : key);
-                    const secId = `scp-ctx-sec-${rawTag}`;
-                    
-                    if (['memory_system','lorebook_management','character_management','chat_messages_editing', 'tool_calls_system'].includes(key)) {
-                        foundModules.push({ key, id: secId, label: secLabel });
-                    } else {
-                        foundMain.push({ key, id: secId, label: secLabel });
-                    }
-                }
-            }
-
-            const sortFn = (a, b) => {
-                let idxA = DISPLAY_ORDER.indexOf(a.key);
-                let idxB = DISPLAY_ORDER.indexOf(b.key);
-                if (idxA === -1) idxA = 999;
-                if (idxB === -1) idxB = 999;
-                return idxA - idxB;
-            };
-
-            foundMain.sort(sortFn);
-            foundModules.sort(sortFn);
-
-            foundMain.forEach(item => {
-                navHtml += `<button class="scp-ctx-nav-btn scp-ctx-nav-sub" data-t="${item.id}">&nbsp;&nbsp;◦ ${escHtml(item.label)}</button>`;
-            });
-
-            let moduleNavs = '';
-            foundModules.forEach(item => {
-                moduleNavs += `<button class="scp-ctx-nav-btn scp-ctx-nav-sub" data-t="${item.id}">&nbsp;&nbsp;◦ ${escHtml(item.label)}</button>`;
-            });
-
-            if (moduleNavs) {
-                 navHtml += `<details class="scp-ctx-nav-details" open><summary class="scp-ctx-nav-btn" style="color:var(--scp-text)">▼ Modules</summary>${moduleNavs}</details>`;
-            }
-        }
-
-        const highlighted = _highlightContextText(raw);
-        bodyHtml += `<div class="scp-ctx-block" id="${blockId}">`;
-        bodyHtml += `<div class="scp-ctx-block-header scp-ctx-role-${displayRole}">${escHtml(label)}</div>`;
-        bodyHtml += `<div class="scp-ctx-block-sep"></div>`;
-        bodyHtml += `<div class="scp-ctx-block-body"><pre class="scp-ctx-pre">${highlighted}</pre></div>`;
-        bodyHtml += `</div>`;
+        const raw = Array.isArray(msg.content) ? msg.content.map(p => p.type === 'text' ? p.text : '[Image]').join('\n') : msg.content || '';
+        const role = ['system','user','assistant'].includes(msg.role) ? msg.role : 'system';
+        const label = ({ system: 'System', user: 'User', assistant: 'Assistant' })[role] + (idx ? ` #${idx}` : '');
+        const blockId = `scp-ctx-b${idx}`, count = Math.ceil(raw.length / 3.5);
+        total += count;
+        navHtml += `<button class="scp-ctx-nav-btn scp-ctx-nav-${role}" data-t="${blockId}"><span>${escHtml(label)}</span>${tokenBadge(count)}</button>`;
+        const { sections, highlighted } = inspectorBlock(raw, blockId);
+        sectionsById.set(blockId, sections);
+        for (const section of sections) navHtml += `<button class="scp-ctx-nav-btn scp-ctx-nav-sub${section.nested ? ' scp-ctx-nav-prompt' : ''}" data-t="${section.id}"><span>${escHtml(section.label)}</span>${tokenBadge(section.tokens)}</button>`;
+        bodyHtml += `<div class="scp-ctx-block" id="${blockId}"><div class="scp-ctx-block-header scp-ctx-role-${role}">${escHtml(label)} ${tokenBadge(count)}</div><div class="scp-ctx-block-sep"></div><div class="scp-ctx-block-body"><pre class="scp-ctx-pre">${highlighted}</pre></div></div>`;
     });
-
-    const styleHtml = `<style>
-        .scp-ctx-hl-tag-d0 { color: #eff6ff !important; }
-        .scp-ctx-hl-tag-d1 { color: #bfdbfe !important; }
-        .scp-ctx-hl-tag-d2 { color: #93c5fd !important; }
-        .scp-ctx-hl-tag-d3 { color: rgb(106, 165, 236) !important; }
-        .scp-ctx-hl-tag-d4 { color: rgb(100, 158, 253) !important; }
-        .scp-ctx-hl-tag-d5 { color: rgb(74, 120, 221) !important; }
-    </style>`;
-
-    return `<div class="scp-ctx-inspector">${styleHtml}<nav class="scp-ctx-nav">${navHtml}</nav><div class="scp-ctx-body" id="scp-ctx-body">${bodyHtml}</div></div>`;
+    return `<div class="scp-ctx-inspector"><nav class="scp-ctx-nav"><div class="scp-ctx-nav-summary"><strong>Request context</strong>${tokenBadge(total)}<small>Text estimates; nested sections overlap</small></div><input type="search" class="scp-sp-input scp-ctx-nav-search" aria-label="Find context section" placeholder="Find a section...">${navHtml}</nav><div class="scp-ctx-body" id="scp-ctx-body">${bodyHtml}</div></div>`;
 }
 
 export let _lastInspectorMessages = [];
+let inspectorRequestId = 0;
+let _inspectorJsonDirty = true;
+let _lastRenderedKey = '';
+
+const inspectorPositions = new Map();
+let inspectorViewKey = '';
+let inspectorRestoring = false;
+try {
+    const saved = JSON.parse(localStorage.getItem('st-copilot:context-scroll') || '[]');
+    if (Array.isArray(saved)) for (const [key, value] of saved.slice(-20)) {
+        if (typeof key === 'string' && value && typeof value === 'object') inspectorPositions.set(key, value);
+    }
+} catch (_) {}
+
+function persistInspectorPosition() {
+    try { localStorage.setItem('st-copilot:context-scroll', JSON.stringify([...inspectorPositions])); } catch (_) {}
+}
+
+export function closeInspector() {
+    rememberInspectorPosition();
+    persistInspectorPosition();
+    inspectorRequestId++;
+    inspectorRestoring = false;
+    const view = document.getElementById('scp-ctx-modal');
+    if (view) { view.style.display = 'none'; view.removeAttribute?.('data-loading'); view.removeAttribute?.('aria-busy'); }
+}
+
+function inspectorPositionKey() {
+    return JSON.stringify([getBindingKey(), getCurrentSession()?.id || '']);
+}
+
+export function rememberInspectorPosition() {
+    if (!inspectorViewKey) return;
+    if (inspectorRestoring) return;
+    const view = inspectorPositions.get(inspectorViewKey) || {};
+    for (const [name, selector] of [['formatted', '#scp-ctx-body'], ['json', '#scp-ctx-json'], ['nav', '.scp-ctx-nav']]) {
+        const node = document.querySelector(selector);
+        if (node?.getClientRects?.().length) view[name] = { top: node.scrollTop, left: node.scrollLeft };
+    }
+    inspectorPositions.set(inspectorViewKey, view);
+    if (inspectorPositions.size > 20) inspectorPositions.delete(inspectorPositions.keys().next().value);
+}
+
+export function restoreInspectorPosition() {
+    const view = inspectorPositions.get(inspectorViewKey) || {};
+    document.querySelector('#scp-ctx-body')?._scpPrepareScroll?.();
+    for (const [name, selector] of [['formatted', '#scp-ctx-body'], ['json', '#scp-ctx-json'], ['nav', '.scp-ctx-nav']]) {
+        const node = document.querySelector(selector), saved = view[name];
+        const position = { top: Number.isFinite(saved?.top) ? Math.max(0, saved.top) : 0, left: Number.isFinite(saved?.left) ? Math.max(0, saved.left) : 0 };
+        if (node) {
+            const behavior = node.style.scrollBehavior;
+            node.style.scrollBehavior = 'auto';
+            node.scrollTop = position.top;
+            node.scrollLeft = position.left;
+            node.style.scrollBehavior = behavior;
+        }
+        if (node && !node.dataset.scpRememberScroll) {
+            node.dataset.scpRememberScroll = '1';
+            node.addEventListener('scroll', rememberInspectorPosition, { passive: true });
+        }
+    }
+}
+
+export function ensureInspectorJsonRendered() {
+    const jsonEl = document.getElementById('scp-ctx-json');
+    if (!jsonEl || !_inspectorJsonDirty) return;
+    jsonEl.textContent = JSON.stringify(_lastInspectorMessages, null, 2);
+    _inspectorJsonDirty = false;
+}
+
+function _inspectorMessagesSignature(messages) {
+    let sig = String(messages.length);
+    for (let i = 0; i < messages.length; i++) {
+        const m = messages[i];
+        const txt = Array.isArray(m.content) ? m.content.map(p => p.type === 'text' ? p.text : '[Image]').join('\n') : String(m.content || '');
+        let hash = 2166136261;
+        for (let j = 0; j < txt.length; j++) hash = Math.imul(hash ^ txt.charCodeAt(j), 16777619);
+        sig += '|' + m.role + ':' + txt.length + ':' + (hash >>> 0);
+    }
+    return sig;
+}
 
 export async function openInspector() {
-    const sess = getCurrentSession();
-    const { getEffectiveSettings } = await import('../session.js');
-    const settings = getEffectiveSettings();
-    const inputEl = document.getElementById('scp-input');
-    const pendingText = inputEl ? inputEl.value.trim() : '';
-    const processedAtts = await _processAttachmentsBeforeSend(state.pendingAttachments, true);
-    
-    const messages = await assembleMessages(sess, settings, pendingText, processedAtts);
-    _lastInspectorMessages = messages;
-
+    rememberInspectorPosition();
+    inspectorViewKey = inspectorPositionKey();
+    const id = ++inspectorRequestId;
+    inspectorRestoring = true;
+    const modalEl = document.getElementById('scp-ctx-modal');
     const fmtEl = document.getElementById('scp-ctx-formatted');
     const jsonEl = document.getElementById('scp-ctx-json');
-    const modalEl = document.getElementById('scp-ctx-modal');
-    
-    const modal = modalEl.querySelector('.scp-modal');
-    if (modal) {
-        modal.style.height = '75vh';
-    }
-    
-    const modalBody = modalEl.querySelector('.scp-modal-body');
-    if (modalBody) {
-        modalBody.style.padding = '0';
-        modalBody.style.overflow = 'hidden';
-        modalBody.style.display = 'flex';
-        modalBody.style.flexDirection = 'column';
-        modalBody.style.height = '100%';
+    const clearStalePreview = () => {
+        _lastInspectorMessages = [];
+        _lastRenderedKey = '';
+        _inspectorJsonDirty = true;
+        inspectorRestoring = false;
+        if (modalEl) { modalEl.style.display = 'none'; modalEl.removeAttribute?.('data-loading'); modalEl.removeAttribute?.('aria-busy'); }
+    };
+    if (!isActiveSessionReady()) {
+        clearStalePreview();
+        return;
     }
 
+    if (modalEl) {
+        modalEl.style.visibility = '';
+        modalEl.setAttribute?.('data-loading', 'true');
+        modalEl.setAttribute?.('aria-busy', 'true');
+        const modal = modalEl.querySelector?.('.scp-modal');
+        if (modal) {
+            modal.classList.add('scp-ctx-modal-expanded');
+            modal.style.height = '92dvh';
+        }
+        const modalBody = modalEl.querySelector?.('.scp-modal-body');
+        if (modalBody) {
+            modalBody.style.padding = '0';
+            modalBody.style.overflow = 'hidden';
+            modalBody.style.display = 'flex';
+            modalBody.style.flexDirection = 'column';
+            modalBody.style.height = '100%';
+        }
+        if (fmtEl && !fmtEl.querySelector?.('.scp-ctx-inspector')) {
+            fmtEl.style.height = '100%';
+            fmtEl.style.flex = '1';
+            fmtEl.style.overflow = 'hidden';
+            fmtEl.style.padding = '0';
+            fmtEl.innerHTML = '<div class="scp-ctx-loading">Preparing context payload…</div>';
+        }
+        modalEl.style.display = 'flex';
+        bringWindowToFront(modalEl);
+    }
+
+    const sess = getCurrentSession();
+    const settings = getEffectiveSettings(sess);
+    const inputEl = document.getElementById('scp-input');
+    const previewState = {};
+    const checkCurrent = captureAssemblyCheck(() => isActiveSessionReady() && getActiveSession(false) === sess);
+    let draft, messages;
+    try {
+        draft = await prepareDraft(settings, inputEl?.value, [...state.pendingAttachments], { preview: true });
+        checkCurrent();
+        messages = await assembleDraftMessages(sess, settings, draft, previewState, checkCurrent);
+        checkCurrent();
+    } catch (error) {
+        if (error?.name === 'AbortError') {
+            if (id === inspectorRequestId) clearStalePreview();
+            return;
+        }
+        if (id === inspectorRequestId) clearStalePreview();
+        throw error;
+    }
+    if (id !== inspectorRequestId) return;
+    _lastInspectorMessages = messages;
+    _inspectorJsonDirty = true;
+    const draftNote = document.getElementById('scp-ctx-draft-note');
+    if (draftNote) {
+        draftNote.textContent = draftPreviewNote({ ...draft, ...previewState });
+        draftNote.hidden = !draftNote.textContent;
+    }
+
+    const nextSig = _inspectorMessagesSignature(messages);
     if (fmtEl) {
         fmtEl.style.height = '100%';
         fmtEl.style.flex = '1';
         fmtEl.style.overflow = 'hidden';
         fmtEl.style.padding = '0';
-        fmtEl.innerHTML = _buildContextInspectorHTML(messages);
-        
-        fmtEl.querySelectorAll('.scp-ctx-nav-btn[data-t]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const t = document.getElementById(btn.dataset.t);
-                const bodyContainer = document.getElementById('scp-ctx-body');
-                if (t && bodyContainer) {
-                    const topPos = t.offsetTop;
-                    bodyContainer.scrollTo({ top: topPos, behavior: 'smooth' });
-                }
-            });
-        });
-    }
-    if (jsonEl) jsonEl.textContent = JSON.stringify(messages, null, 2);
-    modalEl.style.display = 'flex';
-    import('./ui-window.js').then(m => m.bringWindowToFront());
-    
-    setTimeout(() => {
-        const isJsonActive = document.querySelector('.scp-modal-tab.active')?.dataset.tab === 'json';
-        const targetEl = isJsonActive ? jsonEl : document.getElementById('scp-ctx-body');
-        if (targetEl) {
-            const prevBehavior = targetEl.style.scrollBehavior;
-            targetEl.style.scrollBehavior = 'auto';
-            targetEl.scrollTop = targetEl.scrollHeight;
-            targetEl.style.scrollBehavior = prevBehavior;
+        const alreadyRendered = nextSig === _lastRenderedKey && !!fmtEl.querySelector?.('.scp-ctx-inspector');
+        if (!alreadyRendered) {
+            const sectionsById = new Map();
+            fmtEl.innerHTML = _buildContextInspectorHTML(messages, sectionsById);
+            enhanceContextInspector(fmtEl, messages, contextNavigationSections, sectionsById);
+            _lastRenderedKey = nextSig;
         }
-    }, 0);
+    }
+    const isJsonActive = document.querySelector?.('.scp-modal-tab.active')?.dataset?.tab === 'json';
+    if (jsonEl) {
+        if (isJsonActive) ensureInspectorJsonRendered();
+        else jsonEl.textContent = '';
+    }
+    const reveal = () => {
+        if (id !== inspectorRequestId) return;
+        restoreInspectorPosition();
+        inspectorRestoring = false;
+        if (modalEl) { modalEl.removeAttribute?.('data-loading'); modalEl.setAttribute?.('aria-busy', 'false'); }
+    };
+    if (typeof requestAnimationFrame === 'function') await new Promise(resolve => requestAnimationFrame(() => { reveal(); resolve(); }));
+    else reveal();
 }
 
 export function buildSoundSettingsUI(container) {
@@ -1006,23 +1171,23 @@ export function buildSoundSettingsUI(container) {
     const typeRow = document.createElement('div');
     typeRow.className = isSP ? 'scp-sp-field' : '';
     if (!isSP) typeRow.style.marginTop = '10px';
-    
+
     const typeLbl = document.createElement(isSP ? 'label' : 'b');
     typeLbl.className = isSP ? 'scp-sp-label' : '';
     if (!isSP) typeLbl.style.fontSize = '12px';
     typeLbl.textContent = 'Completion Sound';
-    
+
     const typeWrap = document.createElement('div');
     typeWrap.style.cssText = 'display:flex;gap:6px;align-items:center';
     if (!isSP) typeWrap.style.marginTop = '6px';
-    
+
     const typeSel = document.createElement('select');
     typeSel.className = isSP ? 'scp-sp-select text_pole' : 'text_pole';
     typeSel.style.flex = '1';
-    
+
     const renderDropdown = () => {
         typeSel.innerHTML = '';
-        
+
         const groupPreset = document.createElement('optgroup');
         groupPreset.label = 'Presets';
         for (const [key, preset] of Object.entries(_SOUND_PRESETS)) {
@@ -1031,7 +1196,7 @@ export function buildSoundSettingsUI(container) {
             groupPreset.appendChild(opt);
         }
         typeSel.appendChild(groupPreset);
-        
+
         if (Object.keys(s.customSounds).length > 0) {
             const groupCustom = document.createElement('optgroup');
             groupCustom.label = 'Custom Sounds';
@@ -1042,7 +1207,7 @@ export function buildSoundSettingsUI(container) {
             }
             typeSel.appendChild(groupCustom);
         }
-        
+
         typeSel.value = s.completionSound || 'none';
         if (!typeSel.value) {
             typeSel.value = 'none';
@@ -1057,7 +1222,7 @@ export function buildSoundSettingsUI(container) {
     testBtn.innerHTML = `<i class="fa-solid fa-play"></i><span>Test</span>`;
     if (!isSP) testBtn.style.flex = '0 0 auto';
     testBtn.addEventListener('click', () => playCompletionSound(true));
-    
+
     typeWrap.appendChild(typeSel);
     typeWrap.appendChild(testBtn);
     typeRow.appendChild(typeLbl);
@@ -1066,7 +1231,7 @@ export function buildSoundSettingsUI(container) {
 
     const customActionsWrap = document.createElement('div');
     customActionsWrap.style.cssText = isSP ? 'display:flex;gap:6px;margin-top:6px' : 'display:flex;gap:6px;margin-top:6px;align-items:center';
-    
+
     const uploadBtn = document.createElement('button');
     uploadBtn.className = isSP ? 'scp-action-btn' : 'menu_button interactable';
     uploadBtn.innerHTML = `<i class="fa-solid fa-upload"></i><span>Upload Custom</span>`;
@@ -1078,17 +1243,17 @@ export function buildSoundSettingsUI(container) {
         inp.onchange = async () => {
             const file = inp.files?.[0]; if (!file) return;
             if (file.size > 5 * 1024 * 1024) { toastr.warning('Audio file too large (>5MB).', EXT_DISPLAY); return; }
-            
+
             const { _fileToDataUrl } = await import('../utils/util-dom.js');
             const dataUrl = await _fileToDataUrl(file).catch(() => null);
             if (!dataUrl) { toastr.error('Failed to load audio', EXT_DISPLAY); return; }
-            
+
             const s2 = getSettings();
             const id = 'snd_' + Date.now();
             s2.customSounds[id] = { name: file.name, data: dataUrl };
             s2.completionSound = id;
             saveSettings();
-            
+
             const allContainers = [document.getElementById('scp-sound-settings'), document.getElementById('scp-sp-sound-settings')].filter(Boolean);
             allContainers.forEach(c => buildSoundSettingsUI(c));
         };
@@ -1111,12 +1276,12 @@ export function buildSoundSettingsUI(container) {
             saveSettings();
             renderDropdown();
             updateCustomActions();
-            
+
             const otherContainers = [document.getElementById('scp-sound-settings'), document.getElementById('scp-sp-sound-settings')].filter(c => c && c !== container);
             otherContainers.forEach(c => buildSoundSettingsUI(c));
         }
     });
-    
+
     customActionsWrap.appendChild(uploadBtn);
     customActionsWrap.appendChild(deleteBtn);
     container.appendChild(customActionsWrap);
@@ -1153,27 +1318,28 @@ export function buildSoundSettingsUI(container) {
     }
 
     const volSlider = document.createElement('input');
-    volSlider.type = 'range'; 
+    volSlider.type = 'range';
     volSlider.className = isSP ? 'scp-slider scp-sp-vol-slider' : 'neo-range-slider scp-sp-vol-slider';
     volSlider.style.flex = '1'; volSlider.min = '0'; volSlider.max = '100';
     volSlider.value = s.completionSoundVolume ?? 80;
 
     const volVal = document.createElement('span');
     volVal.className = 'scp-sp-vol-val';
-    volVal.style.cssText = isSP 
-        ? 'min-width:32px;text-align:right;font-size:11px;color:var(--scp-accent)' 
+    volVal.style.cssText = isSP
+        ? 'min-width:32px;text-align:right;font-size:11px;color:var(--scp-accent)'
         : 'min-width:34px;text-align:right;font-size:12px;color:var(--SmartThemeQuoteColor,#a99bfb)';
     volVal.textContent = `${volSlider.value}%`;
-    
+
     volSlider.addEventListener('input', () => { volVal.textContent = `${volSlider.value}%`; });
-    volSlider.addEventListener('change', () => { 
-        getSettings().completionSoundVolume = parseInt(volSlider.value); 
-        saveSettings(); 
+    volSlider.addEventListener('change', () => {
+        getSettings().completionSoundVolume = parseInt(volSlider.value);
+        saveSettings();
         const otherContainers2 = [document.getElementById('scp-sound-settings'), document.getElementById('scp-sp-sound-settings')].filter(c => c && c !== container);
         otherContainers2.forEach(c => buildSoundSettingsUI(c));
     });
-    
+
     volWrap.appendChild(volSlider); volWrap.appendChild(volVal);
     volRow.appendChild(volLbl); volRow.appendChild(volWrap);
     container.appendChild(volRow);
 }
+import { readXmlAttribute } from '../utils/util-xml.js';

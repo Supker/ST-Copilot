@@ -1,23 +1,23 @@
 import { EXT_DISPLAY, I } from '../constants.js';
-import { getSettings, saveSettings, getCurrentSession, addMessage, saveSessionsToMetadata } from '../session.js';
+import { getSettings, saveSettings, getCurrentSession, addMessage, saveSessionsToMetadata, genId, releaseChangeProposalOperation, isChangeProposalOperationLive, getProposalSwipeIdentity, getAcknowledgedChangeJournal, getChangeJournal, recordChangeProposalEvent, prepareChangeProposalEvent, transitionChangeProposalEvent, captureChangeTargetGuard, isValidCharacterUndoData, isChangeProposalIdUnique } from '../session.js';
 import { escHtml } from '../utils/util-dom.js';
 import { bringWindowToFront } from '../ui/ui-window.js';
 import { applySearchReplaceToField } from '../utils/util-text.js';
-import { getCharFieldValue, saveCharacterField, stripCharCreationBlock, stripCharChangesBlock, createCharacterAPI, groupChangesByCharacter } from './feature-character-engine.js';
+import { getCharFieldValue, saveCharacterField, parseCharChangesFromText, replaceCharacterChangesAtSourceSlots, removeCharacterChangesAtSourceSlots, stripCharCreationBlock, stripCharCreationBlockByRange, createCharacterAPI, groupChangesByCharacter, captureCharacterUndoPlan, resolveCharacterByAvatar } from './feature-character-engine.js';
 import { openTextDiffModal } from '../utils/util-diff.js';
 
 import { addHistoryToSwipe, _renderMsgBodyContent } from '../ui/ui-chat.js';
-import { appendLBHistoryEl } from './feature-lorebook-ui.js';
+import { appendLBHistoryEl, acceptSiblingProposalSourceVersions, getProposalBlockVersion, getProposalItemVersion, bindProposalItemVersion, isProposalSourceIdentityBlocked } from './feature-lorebook-ui.js';
 
 export function buildAltGreetingsPicker(container, isOverride = false) {
     if (!container) return;
     container.innerHTML = '';
-    
+
     const s = getSettings();
     if (!s.charEditFields) s.charEditFields = {};
     if (Array.isArray(s.altGreetingIndices)) s.altGreetingIndices = {};
     if (!s.altGreetingIndices) s.altGreetingIndices = {};
-    
+
     const ctx = SillyTavern.getContext();
     const char = ctx.characters?.[ctx.characterId];
     const charId = char?.avatar || 'unknown';
@@ -67,7 +67,7 @@ export function buildAltGreetingsPicker(container, isOverride = false) {
     allBtn.type = 'button';
     allBtn.style.cssText = 'font-size:10px;cursor:pointer;background:none;border:1px solid rgba(255,255,255,.1);border-radius:4px;color:var(--scp-text-muted,#888);padding:2px 8px;align-self:flex-start;margin-bottom:3px;font-family:inherit';
     allBtn.textContent = targetArray.length === greetings.length ? 'Deselect All' : 'Select All';
-    
+
     allBtn.addEventListener('click', () => {
         const isAll = targetArray.length === greetings.length;
         const newArray = isAll ? [] : greetings.map((_, i) => i);
@@ -87,7 +87,7 @@ export function buildAltGreetingsPicker(container, isOverride = false) {
         const isSelected = targetArray.includes(idx);
         const row = document.createElement('label');
         row.style.cssText = 'display:flex;align-items:flex-start;gap:6px;cursor:pointer;padding:3px 4px;border-radius:4px;transition:background .12s';
-        
+
         const cb = document.createElement('input');
         cb.type = 'checkbox'; cb.checked = isSelected; cb.style.cssText = 'flex-shrink:0;margin-top:2px;accent-color:var(--scp-accent,#7c6dfa)';
         cb.addEventListener('change', () => {
@@ -95,7 +95,7 @@ export function buildAltGreetingsPicker(container, isOverride = false) {
             if (cb.checked) { if (!currentArr.includes(idx)) currentArr.push(idx); }
             else currentArr = currentArr.filter(i => i !== idx);
             currentArr.sort((a, b) => a - b);
-            
+
             if (isOverride) {
                 const sess = getCurrentSession();
                 if (!sess.overrides) sess.overrides = {};
@@ -104,7 +104,7 @@ export function buildAltGreetingsPicker(container, isOverride = false) {
             } else {
                 getSettings().altGreetingIndices[charId] = currentArr;
             }
-            
+
             saveSettings();
             allBtn.textContent = currentArr.length === greetings.length ? 'Deselect All' : 'Select All';
             targetArray = currentArr;
@@ -125,8 +125,8 @@ export function refreshAltGreetingsPickers() {
     buildAltGreetingsPicker(document.getElementById('scp-sp-ov-ce-alt-greetings-picker'), true);
 }
 
-export async function applyCharChanges(changes, char, afterMsgId = null) {
-    if (!char) { toastr.error('[CharEdit] No active character.', EXT_DISPLAY); return; }
+export async function applyCharChanges(changes, char, afterMsgId = null, writeOptions = {}) {
+    if (!char) { toastr.error('[CharEdit] No active character.', EXT_DISPLAY); return []; }
     const successLog = [];
 
     for (const change of changes) {
@@ -137,7 +137,7 @@ export async function applyCharChanges(changes, char, afterMsgId = null) {
                 const greetings = [...(char.data?.alternate_greetings || [])];
                 if (action === 'append') {
                     greetings.push(change.value || '');
-                    await saveCharacterField(char, 'alternate_greetings', greetings);
+                    await saveCharacterField(char, 'alternate_greetings', greetings, writeOptions);
                     successLog.push(change);
                 } else {
                     const idx = (change.index || 1) - 1;
@@ -153,63 +153,123 @@ export async function applyCharChanges(changes, char, afterMsgId = null) {
                         let current = greetings[idx];
                         let allMatched = true;
                         for (const patch of (change.patches || [])) {
-                            const { result, matched } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
-                            if (!matched) { toastr.warning(`[CharEdit] SEARCH not found in greeting #${change.index}.`, EXT_DISPLAY); allMatched = false; break; }
+                            const { result, matched, reason } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
+                            if (!matched) { toastr.warning(`[CharEdit] SEARCH ${reason === 'ambiguous' ? 'is ambiguous (matches several places)' : 'not found'} in greeting #${change.index}.`, EXT_DISPLAY); allMatched = false; break; }
                             current = result;
                         }
                         if (!allMatched) continue;
                         greetings[idx] = current;
                     }
 
-                    await saveCharacterField(char, 'alternate_greetings', greetings);
+                    await saveCharacterField(char, 'alternate_greetings', greetings, writeOptions);
                     successLog.push(change);
                 }
             } else if (action === 'overwrite') {
-                await saveCharacterField(char, field, change.value || '');
+                await saveCharacterField(char, field, change.value || '', writeOptions);
                 successLog.push(change);
             } else if (action === 'prepend') {
                 const current = String(getCharFieldValue(char, field));
-                await saveCharacterField(char, field, change.value + (current ? '\n\n' + current : ''));
+                await saveCharacterField(char, field, change.value + (current ? '\n\n' + current : ''), writeOptions);
                 successLog.push(change);
             } else if (action === 'append_text') {
                 const current = String(getCharFieldValue(char, field));
-                await saveCharacterField(char, field, (current ? current + '\n\n' : '') + change.value);
+                await saveCharacterField(char, field, (current ? current + '\n\n' : '') + change.value, writeOptions);
                 successLog.push(change);
             } else if (action === 'replace') {
                 let current = String(getCharFieldValue(char, field));
                 let allMatched = true;
                 for (const patch of (change.patches || [])) {
-                    const { result, matched } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
-                    if (!matched) { toastr.warning(`[CharEdit] SEARCH not found in field "${field}": "${(patch.search || '').slice(0, 60)}…"`, EXT_DISPLAY, { timeOut: 8000 }); allMatched = false; break; }
+                    const { result, matched, reason } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
+                    if (!matched) { toastr.warning(`[CharEdit] SEARCH ${reason === 'ambiguous' ? 'is ambiguous (matches several places)' : 'not found'} in field "${field}": "${(patch.search || '').slice(0, 60)}…"`, EXT_DISPLAY, { timeOut: 8000 }); allMatched = false; break; }
                     current = result;
                 }
                 if (!allMatched) continue;
-                await saveCharacterField(char, field, current);
+                await saveCharacterField(char, field, current, writeOptions);
                 successLog.push(change);
             }
         } catch (e) {
+            if (e?.code === 'JOURNAL_HOST_UNAVAILABLE') throw e;
             console.error(`[ST-Copilot-Debug] Failed on char field "${field}":`, e);
             toastr.error(`[CharEdit] Failed on "${field}": ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
         }
     }
 
-    if (successLog.length > 0) {
-        logCharEditHistory(successLog, 'Applied', afterMsgId, char.name);
-        toastr.success(`[CharEdit] ${successLog.length} change(s) applied to ${char.name}.`, EXT_DISPLAY);
+    return successLog;
+}
+
+export async function applyCharacterProposalWithIntent(session, change, char, msgId, sourceCurrent = () => true) {
+    const original = change;
+    change = structuredClone(change);
+    const current = captureChangeTargetGuard();
+    const before = JSON.stringify(getCharFieldValue(char, change.field));
+    let target = resolveCharacterByAvatar(SillyTavern.getContext(), char?.avatar);
+    if (!target || JSON.stringify(getCharFieldValue(target, change.field)) !== before) throw new Error('The character target changed before confirmation.');
+    if (change.field === 'authors_note') {
+        const reason = "Author's Note apply is unavailable: exact chat targeting and durable metadata save acknowledgement cannot be established. No metadata was changed.";
+        await transitionChangeProposalEvent(session, change.proposalId, 'failed', { reason, reversible: false });
+        throw new Error(reason);
+    }
+    const plan = captureCharacterUndoPlan(char, change);
+    try {
+        if (!sourceCurrent() || !await prepareChangeProposalEvent(session, change.proposalId, {
+            applyPending: true, operationOwner: change, target: `${char.avatar || char.name} / ${change.field}`,
+            preview: JSON.stringify(change).slice(0, 1200), submittedChange: change, reversible: plan.reversible, reason: plan.reason, undoData: plan.undoData,
+        })) throw new Error('The character intent could not be confirmed.');
+        target = resolveCharacterByAvatar(SillyTavern.getContext(), char?.avatar);
+        if (!current() || !sourceCurrent() || !target || JSON.stringify(getCharFieldValue(target, change.field)) !== before) {
+            await prepareChangeProposalEvent(session, change.proposalId, { applyPending: undefined, operationOwner: change });
+            throw new Error('The character target changed during confirmation.');
+        }
+        const saved = await applyCharChanges([change], target, msgId, { journaled: true, expectedValue: JSON.parse(before), isCurrent: () => current() && sourceCurrent() });
+        if (!current() || !sourceCurrent()) throw new Error('The source swipe changed during the host write. Inspect the journal before retrying.');
+        const confirmed = await transitionChangeProposalEvent(session, change.proposalId, saved.includes(change) ? 'applied' : 'failed', saved.includes(change) ? { operationOwner: change } : { operationOwner: change, reason: 'The character write could not be confirmed. Outcome uncertain; inspect the target before retrying.' });
+        if (!confirmed || !current() || !sourceCurrent()) throw new Error('The character outcome could not be confirmed for the original session. Inspect the journal before retrying.');
+        return saved.includes(change) ? [original] : [];
+    } catch (error) {
+        if (['JOURNAL_HOST_UNAVAILABLE','CHARACTER_SAVE_REJECTED'].includes(error?.code)) await transitionChangeProposalEvent(session, change.proposalId, 'failed', { operationOwner: change, reason: error.message, reversible: false });
+        throw error;
+    } finally {
+        releaseChangeProposalOperation(session, change.proposalId, change);
     }
 }
 
-export function logCharEditHistory(changes, statusStr, afterMsgId = null, charName = null) {
+export async function undoCharacterProposal(undoData) {
+    if (!isValidCharacterUndoData(undoData)) return { status: 'non-revertible' };
+    if (undoData.field === 'alternate_greetings' && document.querySelector('dialog[open] .alternate_greetings_list')) return { status: 'conflict', reason: 'Close the SillyTavern alternate greetings form before Undo; its inputs still refer to array indexes.' };
+    const ctx = SillyTavern.getContext();
+    const char = resolveCharacterByAvatar(ctx, undoData.avatar);
+    if (!char) return { status: 'conflict', reason: 'The character avatar is missing or ambiguous.' };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (!same(getCharFieldValue(char, undoData.field), undoData.after)) return { status: 'conflict' };
+    try { await saveCharacterField(char, undoData.field, structuredClone(undoData.before), { journaled: true, expectedValue: structuredClone(undoData.after) }); }
+    catch (error) { return { status: 'failed', reason: error?.message || 'Character save failed.' }; }
+    return same(getCharFieldValue(char, undoData.field), undoData.before)
+        ? { status: 'undone' }
+        : { status: 'unconfirmed', reason: 'The saved character value did not match the captured prior field.' };
+}
+
+export function inspectCharacterProposal(undoData) {
+    if (!isValidCharacterUndoData(undoData)) return 'conflict';
+    const char = resolveCharacterByAvatar(SillyTavern.getContext(), undoData.avatar);
+    if (!char) return 'conflict';
+    const current = JSON.stringify(getCharFieldValue(char, undoData.field));
+    if (current === JSON.stringify(undoData.after)) return 'after';
+    if (current === JSON.stringify(undoData.before)) return 'before';
+    return 'conflict';
+}
+
+export function logCharEditHistory(changes, statusStr, afterMsgId = null, charName = null, originSession = getCurrentSession()) {
     if (!changes?.length) return;
     try {
         const getFieldLabel = (f) => {
-            const LBLS = { name:'Name', tags:'Tags', description:'Description', personality:'Personality', scenario:'Scenario', first_mes:'First Message', mes_example:'Example Dialogue', authors_note:"Author's Note", user_persona:"User Persona", alternate_greetings:'Alternate Greetings', system_prompt:'Main Prompt Override', post_history_instructions:'Post-History Instructions' };
+            const LBLS = { name:'Name', tags:'Tags', description:'Description', personality:'Personality', scenario:'Scenario', first_mes:'First Message', mes_example:'Example Dialogue', authors_note:"Author's Note", user_persona:"User Persona", alternate_greetings:'Alternate Greetings', creator_notes:"Creator's Notes", system_prompt:'Main Prompt Override', post_history_instructions:'Post-History Instructions' };
             if (LBLS[f]) return LBLS[f];
             if (f && f.startsWith('evolutia_char:')) return `Aspect (Char): ${f.split('evolutia_char:')[1]}`;
             if (f && f.startsWith('evolutia_user:')) return `Aspect (User): ${f.split('evolutia_user:')[1]}`;
             return f || '?';
         };
-        const session = getCurrentSession();
+        const session = originSession;
+        if (getCurrentSession() !== session) return;
         const icon = statusStr === 'Applied' ? '✓' : (statusStr === 'Rejected' ? '✕' : '·');
         const actionText = statusStr === 'Applied' ? 'ACCEPTED' : (statusStr === 'Rejected' ? 'REJECTED' : 'DISMISSED (ignored)');
 
@@ -226,13 +286,14 @@ export function logCharEditHistory(changes, statusStr, afterMsgId = null, charNa
     } catch (_) {}
 }
 
-export function logCharCreationHistory(creationData, statusStr, afterMsgId = null) {
+export function logCharCreationHistory(creationData, statusStr, afterMsgId = null, originSession = getCurrentSession()) {
     try {
-        const session = getCurrentSession();
+        const session = originSession;
+        if (getCurrentSession() !== session) return;
         const icon = statusStr === 'Applied' ? '✓' : (statusStr === 'Rejected' ? '✕' : '·');
         const actionText = statusStr === 'Applied' ? 'ACCEPTED' : (statusStr === 'Rejected' ? 'REJECTED' : 'DISMISSED (ignored)');
         const newLines = [`${icon} **${actionText}**: Character Creation Proposal for "${escHtml(creationData.name_suggestion || 'New Character')}"`];
-        
+
         if (afterMsgId && addHistoryToSwipe(afterMsgId, newLines)) return;
 
         const histText = `**System Notification** — Character card edits:\n${newLines.join('\n')}`;
@@ -243,31 +304,121 @@ export function logCharCreationHistory(creationData, statusStr, afterMsgId = nul
 
 export function reconstructCharChangesBlock(pendingChanges) {
     if (!pendingChanges.length) return '';
+    const encodeId = value => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;');
+    const charAttr = c => (c.proposalId ? ` proposal_id="${encodeId(c.proposalId)}"` : '') + ((c.sourceAvatarId || c.char) ? ` char="${String(c.sourceAvatarId || c.char).replace(/"/g, "'")}"` : '');
     let xml = '```character-changes\n';
     for (const c of pendingChanges) {
+        const idx = c.index ? ` index="${c.index}"` : '';
         if (c.action === 'replace') {
-            xml += `<replace field="${c.field}"${c.index ? ` index="${c.index}"` : ''}>\n`;
+            xml += `<replace${charAttr(c)} field="${c.field}"${idx}>\n`;
             for (const p of c.patches) {
                 xml += `<<<<<<< SEARCH\n${p.search}\n=======\n${p.replace}\n>>>>>>> REPLACE\n`;
             }
             xml += `</replace>\n`;
         } else if (c.action === 'overwrite') {
-            xml += `<overwrite field="${c.field}"${c.index ? ` index="${c.index}"` : ''}>${c.value}</overwrite>\n`;
+            xml += `<overwrite${charAttr(c)} field="${c.field}"${idx}>${c.value}</overwrite>\n`;
         } else if (c.action === 'append') {
-            xml += `<append field="${c.field}">${c.value}</append>\n`;
+            xml += `<append${charAttr(c)} field="${c.field}">${c.value}</append>\n`;
         } else if (c.action === 'prepend') {
-            xml += `<prepend field="${c.field}"${c.index ? ` index="${c.index}"` : ''}>${c.value}</prepend>\n`;
+            xml += `<prepend${charAttr(c)} field="${c.field}"${idx}>${c.value}</prepend>\n`;
         } else if (c.action === 'append_text') {
-            xml += `<append_text field="${c.field}"${c.index ? ` index="${c.index}"` : ''}>${c.value}</append_text>\n`;
+            xml += `<append_text${charAttr(c)} field="${c.field}"${idx}>${c.value}</append_text>\n`;
         }
     }
     xml += '```';
     return xml;
 }
 
-export function renderCharCreationCard(creationData, msgEl) {
-    document.querySelector(`.scp-char-creation-card[data-for="${msgEl.dataset.id}"]`)?.remove();
+export async function createCharacterProposalWithIntent(session, proposalId, data, owner, sourceCurrent = () => true) {
+    data = structuredClone(data);
+    const current = captureChangeTargetGuard();
+    try {
+        if (!sourceCurrent() || !await prepareChangeProposalEvent(session, proposalId, { applyPending: true, operationOwner: owner, preview: JSON.stringify(data).slice(0, 1200), submittedChange: data }) || !current() || !sourceCurrent()) throw new Error('Character creation intent could not be confirmed.');
+        await createCharacterAPI(data, { journaled: true });
+        if (!current() || !sourceCurrent()) throw new Error('The active session changed during creation. Inspect the character list; this outcome is uncertain.');
+        if (!await transitionChangeProposalEvent(session, proposalId, 'applied', { operationOwner: owner }) || !current() || !sourceCurrent()) throw new Error('Character creation outcome is uncertain. Inspect the character list.');
+    } catch (error) {
+        if (error.message !== 'Character creation intent could not be confirmed.') await transitionChangeProposalEvent(session, proposalId, 'failed', { operationOwner: owner, reason: error?.code === 'JOURNAL_HOST_UNAVAILABLE' ? error.message : `Outcome uncertain: ${error.message}` });
+        throw error;
+    } finally {
+        releaseChangeProposalOperation(session, proposalId, owner);
+    }
+}
 
+
+export function readCharacterJournalValue(data) {
+    const char = resolveCharacterByAvatar(SillyTavern.getContext(), data?.avatar);
+    if (!char) throw new Error('The character is unavailable or ambiguous.');
+    return getCharFieldValue(char, data.field);
+}
+
+export function renderCharCreationCard(creationData, msgEl) {
+    const journalSession = getCurrentSession();
+    const sourceMessage = journalSession.messages.find(message => message.id === msgEl.dataset.id);
+    const sourceSwipeIndex = sourceMessage?.swipeIndex || 0;
+    const sourceSwipeIdentity = getProposalSwipeIdentity(journalSession, msgEl.dataset.id);
+    let sourceVersion = JSON.stringify([sourceMessage?.content, sourceMessage?.swipes?.[sourceSwipeIndex]?.content]);
+    let proposalBlockVersion = getProposalBlockVersion(sourceMessage, 'character-creation');
+    const activeTarget = captureChangeTargetGuard();
+    const currentCard = () => JSON.stringify([sourceMessage?.content, sourceMessage?.swipes?.[sourceSwipeIndex]?.content]) === sourceVersion && activeTarget() && !!sourceMessage && journalSession.messages.includes(sourceMessage) && (sourceMessage.swipeIndex || 0) === sourceSwipeIndex && (sourceMessage.swipes?.[sourceSwipeIndex]?.journalId || 'original') === sourceSwipeIdentity;
+    const legacyId = `character_creation_${msgEl.dataset.id}`;
+    const journal = getChangeJournal(journalSession);
+    const originMatches = item => item?.source === 'character' && item.sourceMessageId === msgEl.dataset.id &&
+        (item.sourceSwipeId ? item.sourceSwipeId === sourceSwipeIdentity : Number(item.sourceSwipeIndex || 0) === Number(sourceSwipeIndex || 0));
+    const legacyEntry = journal.find(entry => entry.id === legacyId && originMatches(entry));
+    const baseProposalId = sourceSwipeIndex === 0 && legacyEntry
+        ? legacyId : `character_creation_${msgEl.dataset.id}_${sourceSwipeIdentity}`;
+    const creationBlockVersion = getProposalBlockVersion(sourceMessage, 'character-creation') || '';
+    let creationHash = 2166136261, creationHash2 = 5381;
+    for (let i = 0; i < creationBlockVersion.length; i++) {
+        const code = creationBlockVersion.charCodeAt(i);
+        creationHash = Math.imul(creationHash ^ code, 16777619);
+        creationHash2 = Math.imul(creationHash2, 33) ^ code;
+    }
+    const creationBlockHash = `${(creationHash >>> 0).toString(16)}${(creationHash2 >>> 0).toString(16)}`;
+    const versionedProposalId = `${baseProposalId}_${creationBlockHash}`;
+    const priorVersionRows = journal.filter(item => item.id === baseProposalId);
+    const priorVersionEntry = priorVersionRows.find(originMatches) || null;
+    const priorIsTerminal = priorVersionEntry && ['applied', 'rejected', 'failed', 'undone'].includes(priorVersionEntry.status);
+    const unknownLegacyTerminal = priorIsTerminal && !priorVersionEntry.sourceBlockVersion;
+    const canReuseBaseId = !priorVersionRows.length || priorVersionEntry?.readOnly || (priorVersionEntry && !unknownLegacyTerminal &&
+        (!priorVersionEntry.sourceBlockVersion || priorVersionEntry.sourceBlockVersion === creationBlockHash));
+    let proposalId = canReuseBaseId ? baseProposalId : versionedProposalId;
+    let proposalIdAmbiguous = false;
+    if (proposalId !== baseProposalId) {
+        let resolved = false;
+        for (let suffix = 0; suffix < 1000; suffix++) {
+            const candidate = suffix ? `${versionedProposalId}_${suffix}` : versionedProposalId;
+            const collisions = journal.filter(item => item.id === candidate);
+            if (!collisions.length) { proposalId = candidate; resolved = true; break; }
+            if (collisions.length === 1 && originMatches(collisions[0]) && collisions[0].sourceBlockVersion === creationBlockHash) { proposalId = candidate; resolved = true; break; }
+        }
+        proposalIdAmbiguous = !resolved;
+    }
+    const entry = proposalIdAmbiguous ? null : (priorVersionEntry && proposalId === baseProposalId ? priorVersionEntry : journal.find(item => item.id === proposalId && originMatches(item)) || recordChangeProposalEvent(journalSession, { id: proposalId, source: 'character', sourceMessageId: msgEl.dataset.id, sourceSwipeIndex, sourceSwipeId: sourceSwipeIdentity, sourceBlockVersion: creationBlockHash, target: 'Create character', preview: JSON.stringify(creationData).slice(0, 1200), reversible: false, reason: 'Created characters cannot be safely removed by journal undo.' }));
+    if (entry?.status === 'pending' && !entry.readOnly && !entry.sourceBlockVersion) entry.sourceBlockVersion = creationBlockHash;
+    const acknowledged = proposalIdAmbiguous ? { readOnly: true } : getAcknowledgedChangeJournal(journalSession).find(item => item.id === proposalId);
+    const exactOwner = !proposalIdAmbiguous && isChangeProposalIdUnique(journalSession, proposalId) && originMatches(entry) && entry.sourceBlockVersion === creationBlockHash;
+    if (acknowledged?.readOnly || !exactOwner) {
+        const notice = document.createElement('div');
+        notice.className = 'scp-lb-proposal-card scp-char-creation-card scp-char-creation-readonly';
+        notice.dataset.for = msgEl.dataset.id;
+        notice.textContent = 'Character Create proposal retained. Its journal identity or source version is ambiguous, so actions are disabled.';
+        msgEl.querySelector(`.scp-char-creation-card[data-for="${msgEl.dataset.id}"]`)?.remove();
+        const body = msgEl.querySelector('.scp-msg-body');
+        if (body) body.appendChild(notice); else msgEl.after(notice);
+        return;
+    }
+    if (['applied', 'rejected', 'undone'].includes(acknowledged.status) && currentCard()) {
+        if (!originMatches(entry) || entry.sourceBlockVersion !== creationBlockHash || getProposalBlockVersion(sourceMessage, 'character-creation') !== proposalBlockVersion) return;
+        if (getProposalBlockVersion(sourceMessage, 'character-creation') !== proposalBlockVersion) return;
+        sourceMessage.content = stripCharCreationBlockByRange(sourceMessage.content, proposalBlockVersion);
+        if (sourceMessage.swipes) sourceMessage.swipes[sourceSwipeIndex].content = sourceMessage.content;
+        acceptSiblingProposalSourceVersions(msgEl.dataset.id, null, msgEl);
+        saveSessionsToMetadata();
+        return;
+    }
+    if (acknowledged.status !== 'pending' || entry.applyPending || entry.persistence || isChangeProposalOperationLive(entry)) return;
     const editableData = {
         name: creationData.name_suggestion || '',
         description: creationData.description || '',
@@ -291,14 +442,20 @@ export function renderCharCreationCard(creationData, msgEl) {
     const card = document.createElement('div');
     card.className = 'scp-lb-proposal-card scp-char-creation-card';
     card.dataset.for = msgEl.dataset.id;
+    card._currentCard = currentCard;
+    card._proposalSourceBlockMatches = () => getProposalBlockVersion(sourceMessage, 'character-creation') === proposalBlockVersion;
+    card._acceptSourceVersion = () => { if (getProposalBlockVersion(sourceMessage, 'character-creation') === proposalBlockVersion) sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]); };
+    card._acceptOwnRenderedSourceVersion = () => { proposalBlockVersion = getProposalBlockVersion(sourceMessage, 'character-creation'); sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]); };
 
     const stripAndRemove = () => {
-        const session = getCurrentSession();
+        if (!currentCard() || !isChangeProposalIdUnique(journalSession, proposalId) || !originMatches(entry) || entry.sourceBlockVersion !== creationBlockHash || getProposalBlockVersion(sourceMessage, 'character-creation') !== proposalBlockVersion) return;
+        const session = journalSession;
         const msg = session.messages.find(m => m.id === card.dataset.for);
-        if (msg) { 
-            msg.content = stripCharCreationBlock(msg.content); 
+        if (msg) {
+            msg.content = stripCharCreationBlockByRange(msg.content, proposalBlockVersion);
             if (msg.swipes) msg.swipes[msg.swipeIndex || 0].content = msg.content;
-            saveSessionsToMetadata(); 
+            acceptSiblingProposalSourceVersions(card.dataset.for, card, msgEl);
+            saveSessionsToMetadata();
         }
         card.remove();
     };
@@ -310,7 +467,8 @@ export function renderCharCreationCard(creationData, msgEl) {
     headerLeft.innerHTML = `<span class="scp-lb-proposal-icon" style="color:var(--scp-success);display:flex"><i class="fa-solid fa-user-plus"></i></span><span class="scp-lb-proposal-title">New Character Proposal</span>`;
     const dismissBtn = document.createElement('button');
     dismissBtn.className = 'scp-lb-proposal-dismiss'; dismissBtn.innerHTML = I.x; dismissBtn.title = 'Dismiss';
-    dismissBtn.addEventListener('click', () => {
+    dismissBtn.addEventListener('click', async () => {
+        if (!currentCard() || !await transitionChangeProposalEvent(journalSession, proposalId, 'rejected', { reason: 'Dismissed by owner.' }) || !currentCard()) return;
         logCharCreationHistory(editableData, 'Dismissed', card.dataset.for);
         stripAndRemove();
     });
@@ -363,34 +521,44 @@ export function renderCharCreationCard(creationData, msgEl) {
     cancelBtn.textContent = 'Cancel';
 
     createBtn.addEventListener('click', async () => {
+        if (!currentCard() || createBtn.disabled) return;
         if (!editableData.name?.trim()) {
             toastr.warning('Character name is required.', EXT_DISPLAY);
             inputs.name.focus();
             return;
         }
+        const actionSourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]);
+        const sourceCurrent = () => currentCard() && JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]) === actionSourceVersion;
+        const proposal = structuredClone(editableData);
         createBtn.disabled = true;
         createBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Creating…';
-        const session = getCurrentSession();
-        const msgForStrip = session.messages.find(m => m.id === card.dataset.for);
-        if (msgForStrip) { 
-            msgForStrip.content = stripCharCreationBlock(msgForStrip.content); 
-            if (msgForStrip.swipes) msgForStrip.swipes[msgForStrip.swipeIndex || 0].content = msgForStrip.content;
-            saveSessionsToMetadata(); 
-        }
         try {
-            await createCharacterAPI(editableData);
-            logCharCreationHistory(editableData, 'Applied', card.dataset.for);
-            toastr.success(`Character "${escHtml(editableData.name)}" created!`, EXT_DISPLAY);
-            card.remove();
+            await createCharacterProposalWithIntent(journalSession, proposalId, proposal, creationData, sourceCurrent);
+            if (!sourceCurrent()) return;
+            logCharCreationHistory(proposal, 'Applied', card.dataset.for, journalSession);
+            toastr.success(`Character "${escHtml(proposal.name)}" created!`, EXT_DISPLAY);
+            stripAndRemove();
         } catch (e) {
+            if (!sourceCurrent()) return;
+            await transitionChangeProposalEvent(journalSession, proposalId, 'failed', { reason: `Outcome uncertain: ${e.message}` });
             console.error('[ST-Copilot-Debug] Character creation UI error:', e);
             toastr.error(`Failed: ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
-            createBtn.disabled = false;
-            createBtn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create Character';
+            if (e?.code === 'JOURNAL_HOST_UNAVAILABLE') {
+                createBtn.disabled = true;
+                createBtn.title = e.message;
+                createBtn.textContent = 'Creation unavailable';
+                card.dataset.journalBlockReason = e.message;
+            } else {
+                createBtn.disabled = false;
+                createBtn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create Character';
+            }
         }
     });
-    cancelBtn.addEventListener('click', () => {
-        logCharCreationHistory(editableData, 'Rejected', card.dataset.for);
+    cancelBtn.addEventListener('click', async () => {
+        if (!currentCard()) return;
+        if (!await transitionChangeProposalEvent(journalSession, proposalId, 'rejected')) return;
+        if (!currentCard()) return;
+        logCharCreationHistory(editableData, 'Rejected', card.dataset.for, journalSession);
         stripAndRemove();
     });
 
@@ -403,31 +571,135 @@ export function renderCharCreationCard(creationData, msgEl) {
     bringWindowToFront();
 }
 
-function _syncAllCardsToMessage(msgId) {
-    const session = getCurrentSession();
-    const msg = session.messages.find(m => m.id === msgId);
-    if (!msg) return;
-    const cards = document.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`);
-    const pendingAll = [];
-    cards.forEach(c => {
-        const ec = c._editableChanges || [];
-        const states = c._itemStates || [];
-        ec.forEach((change, i) => { if (states[i] === 'pending') pendingAll.push(change); });
-    });
-    const stripped = stripCharChangesBlock(msg.content);
-    msg.content = pendingAll.length ? stripped + '\n\n' + reconstructCharChangesBlock(pendingAll) : stripped;
-    if (msg.swipes) msg.swipes[msg.swipeIndex || 0].content = msg.content;
-    saveSessionsToMetadata();
+const _characterCardParsedIds = new WeakMap();
+
+function _matchCharacterSourceSlot(change, parsed) {
+    return parsed.find(item => item.proposalId === _characterCardParsedIds.get(change) &&
+        item.sourceOriginalProposalId === change.sourceOriginalProposalId &&
+        getProposalItemVersion({ ...item, sourceAvatarId: change.sourceAvatarId }) === change.sourceItemVersion);
 }
 
-function _buildCharProposalCardForCharacter(changes, msgEl, char) {
+function _syncAllCardsToMessage(msgId, originSession = getCurrentSession(), msgEl = null, preserveUnroutableSource = false) {
+    const session = getCurrentSession();
+    if (session !== originSession) return;
+    const msg = session.messages.find(m => m.id === msgId);
+    if (!msg) return;
+    const cards = (msgEl?.querySelectorAll?.(`.scp-char-proposal-card[data-for="${msgId}"]`) || document.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`));
+    if (!cards.length) return;
+    if ([...cards].some(card => card._currentCard && !card._currentCard())) return;
+    const parsedSource = parseCharChangesFromText(msg.content) || [];
+    const edited = [];
+    cards.forEach(card => (card._editableChanges || []).forEach(change => {
+        if (change.sourceItemVersion && getProposalItemVersion(change) !== change.sourceItemVersion) edited.push(change);
+    }));
+    if (edited.length) {
+        const swipeIndex = msg.swipeIndex || 0;
+        const swipeId = getProposalSwipeIdentity(session, msgId);
+        const previewSession = { ...session, changeJournal: structuredClone(getChangeJournal(session)) };
+        const reserved = new Set(parsedSource.map(change => change.proposalId).filter(Boolean));
+        const planned = edited.map(change => ({ ...structuredClone(change), sourceItemVersion: getProposalItemVersion(change) }));
+        for (const change of planned) {
+            bindProposalItemVersion(previewSession, change, 'character', msgId, swipeIndex, swipeId, reserved);
+            if (change.sourceIdentityAmbiguous) return false;
+        }
+        const patched = replaceCharacterChangesAtSourceSlots(msg.content, planned);
+        if (patched === null) return false;
+        const reparsed = parseCharChangesFromText(patched) || [];
+        for (const plannedChange of planned) {
+            const actual = reparsed.find(change => change.sourceBlockIndex === plannedChange.sourceBlockIndex && change.sourceSlotIndex === plannedChange.sourceSlotIndex);
+            const exactTarget = actual && { ...actual, sourceAvatarId: plannedChange.sourceAvatarId, characterDisplayName: plannedChange.characterDisplayName };
+            if (!actual || actual.proposalId !== plannedChange.proposalId || getProposalItemVersion(exactTarget) !== getProposalItemVersion(plannedChange)) return false;
+        }
+        planned.forEach((plannedChange, index) => {
+            edited[index].proposalId = plannedChange.proposalId;
+            edited[index].sourceItemVersion = plannedChange.sourceItemVersion;
+        });
+        msg.content = patched;
+        if (msg.swipes) msg.swipes[msg.swipeIndex || 0].content = patched;
+        for (const card of cards) {
+            for (const change of card._editableChanges || []) {
+                if (!edited.includes(change)) continue;
+                const previousId = change.proposalId;
+                const entry = bindProposalItemVersion(session, change, 'character', msgId, swipeIndex, swipeId, reserved);
+                if (!entry) recordChangeProposalEvent(session, {
+                    id: change.proposalId, source: 'character', sourceMessageId: msgId, sourceSwipeIndex: msg.swipeIndex || 0,
+                    sourceSwipeId: getProposalSwipeIdentity(session, msgId), sourceItemVersion: change.sourceItemVersion,
+                    target: `${change.sourceAvatarId || change.char || 'Character'} / ${change.field || 'unknown field'}`,
+                    preview: `${change.action}: ${String(change.value || '').slice(0, 1200)}`, reversible: false,
+                    reason: 'Edited source is persisted before any Apply attempt.',
+                });
+                const index = card._editableChanges.indexOf(change);
+                change.sourceOriginalProposalId = change.proposalId;
+                _characterCardParsedIds.set(change, change.proposalId);
+                if (previousId !== change.proposalId && card.querySelectorAll) {
+                    const row = card.querySelectorAll('.scp-lb-proposal-item')[index];
+                    if (row) row.dataset.journalId = change.proposalId;
+                }
+            }
+            card._acceptOwnRenderedSourceVersion?.();
+        }
+        // A successful source-slot edit is already the canonical owner update. Keep those exact
+        // bytes and do not strip/reconstruct them during the same edit decision.
+        acceptSiblingProposalSourceVersions(msgId, null, msgEl);
+        saveSessionsToMetadata();
+        return true;
+    }
+    if (preserveUnroutableSource) return true;
+    const acknowledged = new Map(getAcknowledgedChangeJournal(session).map(entry => [entry.id, entry]));
+    const terminal = new Set();
+    const parsedTargets = groupChangesByCharacter(parsedSource);
+    for (const card of cards) {
+        for (const change of card._editableChanges || []) {
+            const entry = acknowledged.get(change.proposalId);
+            if (!['applied', 'rejected', 'undone'].includes(entry?.status) || isProposalSourceIdentityBlocked(session, change) ||
+                entry.readOnly || entry.sourceItemVersion !== change.sourceItemVersion) continue;
+            const currentTarget = parsedTargets.find(group => group.char.avatar === change.sourceAvatarId);
+            const exactSource = _matchCharacterSourceSlot(change, currentTarget?.changes || []);
+            if (exactSource) terminal.add(exactSource);
+        }
+    }
+    const updated = removeCharacterChangesAtSourceSlots(msg.content, parsedSource, terminal);
+    if (updated === msg.content) return true;
+    msg.content = updated;
+    if (msg.swipes) msg.swipes[msg.swipeIndex || 0].content = msg.content;
+    acceptSiblingProposalSourceVersions(msgId, null, msgEl);
+    saveSessionsToMetadata();
+    return true;
+}
+
+function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedProposalIds = null, preserveUnroutableSource = false) {
     const msgId = msgEl.dataset.id;
     const editableChanges = changes.map(c => JSON.parse(JSON.stringify(c)));
-    editableChanges.forEach(c => { c.char = char.name; });
-    const itemStates = editableChanges.map(() => 'pending');
+    editableChanges.forEach(change => {
+        _characterCardParsedIds.set(change, change.proposalId);
+        change.sourceAvatarId = char.avatar;
+        change.characterDisplayName = char.name;
+    });
+    const journalSession = getCurrentSession();
+    const sourceMessage = journalSession.messages.find(message => message.id === msgEl.dataset.id);
+    const sourceSwipeIndex = sourceMessage?.swipeIndex || 0;
+    const sourceSwipeIdentity = getProposalSwipeIdentity(journalSession, msgEl.dataset.id);
+    let sourceVersion = JSON.stringify([sourceMessage?.content, sourceMessage?.swipes?.[sourceSwipeIndex]?.content]);
+    let proposalBlockVersion = getProposalBlockVersion(sourceMessage, 'character-changes');
+    const activeTarget = captureChangeTargetGuard();
+    const currentCard = () => JSON.stringify([sourceMessage?.content, sourceMessage?.swipes?.[sourceSwipeIndex]?.content]) === sourceVersion && activeTarget() && !!sourceMessage && journalSession.messages.includes(sourceMessage) && (sourceMessage.swipeIndex || 0) === sourceSwipeIndex && (sourceMessage.swipes?.[sourceSwipeIndex]?.journalId || 'original') === sourceSwipeIdentity;
+    reservedProposalIds ||= new Set(editableChanges.map(change => change.proposalId).filter(Boolean));
+    const itemStates = editableChanges.map(change => {
+        let entry = bindProposalItemVersion(journalSession, change, 'character', msgId, sourceSwipeIndex, sourceSwipeIdentity, reservedProposalIds);
+        if (!entry) {
+            const target = `${char.avatar || char.name} / ${change.field || 'unknown field'}${change.index ? ` #${change.index}` : ''}`;
+            const preview = change.action === 'replace' ? (change.patches || []).map(p => `${p.search || ''} -> ${p.replace || ''}`).join('\n') : String(change.value || '');
+            entry = recordChangeProposalEvent(journalSession, {
+                id: change.proposalId, source: 'character', sourceMessageId: msgId, sourceSwipeIndex, sourceSwipeId: sourceSwipeIdentity, sourceItemVersion: change.sourceItemVersion,
+                target, preview: `${change.action}: ${preview}`.slice(0, 1200), reversible: false,
+                reason: 'The exact character field value is captured before apply.',
+            });
+        }
+        return isProposalSourceIdentityBlocked(journalSession, change) ? 'pending' : entry.status;
+    });
 
     const getFieldLabel = (f) => {
-        const LBLS = { name:'Name', tags:'Tags', description:'Description', personality:'Personality', scenario:'Scenario', first_mes:'First Message', mes_example:'Example Dialogue', authors_note:"Author's Note", user_persona:"User Persona", alternate_greetings:'Alternate Greetings', system_prompt:'Main Prompt Override', post_history_instructions:'Post-History Instructions' };
+        const LBLS = { name:'Name', tags:'Tags', description:'Description', personality:'Personality', scenario:'Scenario', first_mes:'First Message', mes_example:'Example Dialogue', authors_note:"Author's Note", user_persona:"User Persona", alternate_greetings:'Alternate Greetings', creator_notes:"Creator's Notes", system_prompt:'Main Prompt Override', post_history_instructions:'Post-History Instructions' };
         if (LBLS[f]) return LBLS[f];
         if (f && f.startsWith('evolutia_char:')) return `Aspect (Char): ${f.split('evolutia_char:')[1]}`;
         if (f && f.startsWith('evolutia_user:')) return `Aspect (User): ${f.split('evolutia_user:')[1]}`;
@@ -440,16 +712,43 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
     card.style.margin = '8px 0 0 0';
     card._editableChanges = editableChanges;
     card._itemStates = itemStates;
+    card._currentCard = currentCard;
+    card._acceptSourceVersion = () => {
+        const currentChanges = parseCharChangesFromText(sourceMessage.content) || [];
+        const group = groupChangesByCharacter(currentChanges).find(group => group.char.avatar === char.avatar);
+        const pending = editableChanges.filter((change, index) => itemStates[index] === 'pending');
+        const currentSlots = pending.map(change => _matchCharacterSourceSlot(change, group?.changes || []));
+        if (currentSlots.some(slot => !slot) || new Set(currentSlots).size !== currentSlots.length) return;
+        pending.forEach((change, index) => {
+            const { sourceBlockIndex, sourceSlotIndex, sourceRanges } = currentSlots[index];
+            Object.assign(change, { sourceBlockIndex, sourceSlotIndex, sourceRanges });
+        });
+        proposalBlockVersion = getProposalBlockVersion(sourceMessage, 'character-changes');
+        sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]);
+    };
+    card._acceptOwnRenderedSourceVersion = () => { proposalBlockVersion = getProposalBlockVersion(sourceMessage, 'character-changes'); sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]); };
 
     const getPending = () => itemStates.filter(s => s === 'pending').length;
     const checkAllResolved = () => {
-        if (getPending() > 0) return;
+        if (!currentCard()) return;
+        if (!currentCard() || getPending() > 0 || itemStates.includes('failed')) return;
         card.remove();
         const remaining = document.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`);
         if (!remaining.length) {
             const msg = getCurrentSession().messages.find(m => m.id === msgId);
             if (msg) _renderMsgBodyContent(msgEl, msg);
         }
+    };
+    const persistEditedSourceBeforeDecision = () => {
+        const edited = editableChanges.some(change => getProposalItemVersion(change) !== change.sourceItemVersion);
+        if (!edited) return false;
+        if (!_syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource)) {
+            toastr.warning('[CharEdit] The edited source could not be verified and saved. No rejection was recorded.', EXT_DISPLAY);
+            return true;
+        }
+        toastr.info('[CharEdit] The edited text is now a separate pending proposal. Review it again before rejecting.', EXT_DISPLAY);
+        refreshJournalItems();
+        return true;
     };
 
     const validateReplaceChange = (change) => {
@@ -461,8 +760,8 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
             current = String(getCharFieldValue(char, change.field));
         }
         for (const patch of (change.patches || [])) {
-            const { matched, result } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
-            if (!matched) return { valid: false, reason: `SEARCH not found: "${(patch.search || '').slice(0, 50)}"` };
+            const { matched, result, reason } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
+            if (!matched) return { valid: false, reason: `SEARCH ${reason === 'ambiguous' ? 'ambiguous (matches several places)' : 'not found'}: "${(patch.search || '').slice(0, 50)}"` };
             current = result;
         }
         return { valid: true };
@@ -470,6 +769,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
 
     const getAppliedResult = (change) => {
         if (change.action === 'overwrite') return change.value || '';
+        if (change.field === 'alternate_greetings' && change.action === 'append') return change.value || '';
         let current;
         if (change.field === 'alternate_greetings') {
             const idx = (change.index || 1) - 1;
@@ -477,6 +777,8 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
         } else {
             current = String(getCharFieldValue(char, change.field));
         }
+        if (change.action === 'prepend') return (change.value || '') + (current ? '\n\n' + current : '');
+        if (change.action === 'append_text') return (current ? current + '\n\n' : '') + (change.value || '');
         for (const patch of (change.patches || [])) {
             const { result } = applySearchReplaceToField(current, patch.search || patch.anchor || '', patch.replace || '');
             current = result;
@@ -495,12 +797,21 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
     headerLeft.appendChild(countBadge);
     const dismissBtn = document.createElement('button');
     dismissBtn.className = 'scp-lb-proposal-dismiss'; dismissBtn.innerHTML = I.x; dismissBtn.title = 'Dismiss';
-    dismissBtn.addEventListener('click', () => {
-        const pending = editableChanges.filter((_, i) => itemStates[i] === 'pending');
-        if (pending.length > 0) logCharEditHistory(pending, 'Dismissed', msgId, char.name);
-        itemStates.forEach((s, i) => { if (s === 'pending') itemStates[i] = 'dismissed'; });
-        _syncAllCardsToMessage(msgId);
-        card.remove();
+    dismissBtn.addEventListener('click', async () => {
+        if (!currentCard()) return;
+        if (persistEditedSourceBeforeDecision()) return;
+        const dismissed = [];
+        for (let i = 0; i < editableChanges.length; i++) {
+            const change = editableChanges[i];
+            if (!currentCard()) return;
+            if (!isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && await transitionChangeProposalEvent(journalSession, change.proposalId, 'rejected', { reason: 'Dismissed by owner.' })) {
+                if (!currentCard()) return;
+                itemStates[i] = 'rejected'; dismissed.push(change);
+            }
+        }
+        if (dismissed.length) logCharEditHistory(dismissed, 'Dismissed', msgId, char.name, journalSession);
+        _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
+        refreshJournalItems(); checkAllResolved();
     });
     header.appendChild(headerLeft); header.appendChild(dismissBtn);
 
@@ -510,6 +821,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
     const itemEls = editableChanges.map((c, ci) => {
         const item = document.createElement('div');
         item.className = `scp-lb-proposal-item ${c.action === 'append' ? 'scp-lb-proposal-add' : 'scp-lb-proposal-edit'}`;
+        item.dataset.journalId = c.proposalId;
 
         const hdr = document.createElement('div');
         hdr.className = 'scp-lb-proposal-item-header';
@@ -527,7 +839,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
         const btns = document.createElement('div');
         btns.className = 'scp-lb-proposal-item-btns';
 
-        if (c.action === 'replace' || c.action === 'overwrite') {
+        if (c.action === 'replace' || c.action === 'overwrite' || c.action === 'prepend' || c.action === 'append_text') {
             const diffBtn = document.createElement('button');
             diffBtn.className = 'scp-lb-proposal-diff-btn'; diffBtn.title = 'View diff'; diffBtn.innerHTML = I.diff;
             diffBtn.addEventListener('click', e => {
@@ -569,38 +881,66 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
 
         applyBtn.addEventListener('click', async e => {
             e.stopPropagation();
-            if (itemStates[ci] !== 'pending' || applyBtn.disabled) return;
+            if (!currentCard()) return;
+            if (isProposalSourceIdentityBlocked(journalSession, editableChanges[ci]) || itemStates[ci] !== 'pending' || applyBtn.disabled) return;
             applyBtn.disabled = true; applyBtn.textContent = '\u2026';
 
-            const isNameField = editableChanges[ci].field === 'name';
-            if (isNameField) { itemStates[ci] = 'applied'; _syncAllCardsToMessage(msgId); }
-
             try {
-                await applyCharChanges([editableChanges[ci]], char, msgId);
-                if (!isNameField) { itemStates[ci] = 'applied'; _syncAllCardsToMessage(msgId); }
+                if (getProposalItemVersion(editableChanges[ci]) !== editableChanges[ci].sourceItemVersion && !_syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource)) throw new Error('Edited character source could not be durably preserved; Apply is blocked.');
+                const sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]);
+                const sourceCurrent = () => currentCard() && JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]) === sourceVersion;
+                const change = structuredClone(editableChanges[ci]);
+                const savedChanges = await applyCharacterProposalWithIntent(journalSession, change, char, msgId, sourceCurrent);
+                if (!savedChanges.includes(change)) {
+                    const journalFailed = await transitionChangeProposalEvent(journalSession, change.proposalId, 'failed', { reason: 'The character save failed or its target could not be resolved.' });
+                    if (journalFailed) { itemStates[ci] = 'failed'; _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource); }
+                    toastr.error('[CharEdit] Change was not saved; the journal records failure only after its save is confirmed.', EXT_DISPLAY);
+                    applyBtn.disabled = false; applyBtn.textContent = '\u2713';
+                    return;
+                }
+                if (!await transitionChangeProposalEvent(journalSession, change.proposalId, 'applied')) {
+                    toastr.warning('[CharEdit] Character saved, but the journal status could not be confirmed. It remains pending in the journal.', EXT_DISPLAY);
+                    applyBtn.disabled = false; applyBtn.textContent = '\u2713';
+                    return;
+                }
+                if (!currentCard()) return;
+                logCharEditHistory([change], 'Applied', msgId, char.name, journalSession);
+                toastr.success(`[CharEdit] Change applied to ${char.name}.`, EXT_DISPLAY);
+                itemStates[ci] = 'applied'; _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
 
                 item.classList.add('scp-lb-item-applied');
                 btns.querySelectorAll('button').forEach(b => { b.disabled = true; });
                 countBadge.textContent = `${getPending()} pending`; updateFooter();
                 checkAllResolved();
             } catch (err) {
+                if (!currentCard()) return;
+                const lateEditPersisted = _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
+                if (!lateEditPersisted) toastr.warning('[CharEdit] A later editor value could not be confirmed in the proposal source; it remains visible for recovery.', EXT_DISPLAY);
                 toastr.error(`Failed: ${err.message}`, EXT_DISPLAY);
                 applyBtn.disabled = false; applyBtn.textContent = '\u2713';
-                if (isNameField) { itemStates[ci] = 'pending'; _syncAllCardsToMessage(msgId); }
+            } finally {
+                refreshJournalItems();
             }
         });
 
         const rejectBtn = document.createElement('button');
         rejectBtn.className = 'scp-lb-proposal-item-reject'; rejectBtn.title = 'Reject'; rejectBtn.textContent = '\u2715';
-        rejectBtn.addEventListener('click', e => {
+        rejectBtn.addEventListener('click', async e => {
             e.stopPropagation();
-            if (itemStates[ci] !== 'pending') return;
+            if (!currentCard()) return;
+            if (getProposalItemVersion(editableChanges[ci]) !== editableChanges[ci].sourceItemVersion) { persistEditedSourceBeforeDecision(); return; }
+            if (isProposalSourceIdentityBlocked(journalSession, editableChanges[ci]) || itemStates[ci] !== 'pending' || isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === editableChanges[ci].proposalId))) return;
+            if (isProposalSourceIdentityBlocked(journalSession, editableChanges[ci]) || !await transitionChangeProposalEvent(journalSession, editableChanges[ci].proposalId, 'rejected')) {
+                toastr.warning('[CharEdit] Rejection was not confirmed in the session journal.', EXT_DISPLAY);
+                return;
+            }
+            if (!currentCard()) return;
             itemStates[ci] = 'rejected';
             item.classList.add('scp-lb-item-rejected');
             btns.querySelectorAll('button').forEach(b => { b.disabled = true; });
-            logCharEditHistory([editableChanges[ci]], 'Rejected', msgId, char.name);
+            logCharEditHistory([editableChanges[ci]], 'Rejected', msgId, char.name, journalSession);
             countBadge.textContent = `${getPending()} pending`; updateFooter();
-            _syncAllCardsToMessage(msgId);
+            _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
             checkAllResolved();
         });
 
@@ -730,42 +1070,116 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
         const p = getPending();
         applyAllBtn.style.display = p > 0 ? '' : 'none';
         rejectAllBtn.style.display = p > 0 ? '' : 'none';
+        const actionable = editableChanges.some((change, i) => !isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.applyPending && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence);
+        applyAllBtn.disabled = !actionable || applyAllBtn.textContent.includes('Applying');
+        rejectAllBtn.disabled = !actionable;
     }
     updateFooter();
 
     applyAllBtn.addEventListener('click', async () => {
+        if (!currentCard()) return;
+        if (editableChanges.some(change => getProposalItemVersion(change) !== change.sourceItemVersion) && !_syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource)) {
+            toastr.error('Edited character source could not be durably preserved; Apply All is blocked.', EXT_DISPLAY);
+            return;
+        }
         const pendingIndices = [];
-        editableChanges.forEach((_, i) => { if (itemStates[i] === 'pending') pendingIndices.push(i); });
-        const pending = pendingIndices.map(i => editableChanges[i]);
+        editableChanges.forEach((change, i) => { if (!isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence) pendingIndices.push(i); });
+        const sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]);
+        const sourceCurrent = () => currentCard() && JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]) === sourceVersion;
+        const pending = pendingIndices.map(i => structuredClone(editableChanges[i]));
         if (!pending.length) return;
         applyAllBtn.disabled = true; applyAllBtn.textContent = 'Applying\u2026';
-
-        const hasNameField = pending.some(c => c.field === 'name');
-        if (hasNameField) { pendingIndices.forEach(i => { itemStates[i] = 'applied'; }); _syncAllCardsToMessage(msgId); }
-
+        const prepared = [];
+        const savedChanges = [];
+        const current = captureChangeTargetGuard();
+        let hostApplyStarted = false;
         try {
-            await applyCharChanges(pending, char, msgId);
-            if (!hasNameField) { pendingIndices.forEach(i => { itemStates[i] = 'applied'; }); _syncAllCardsToMessage(msgId); }
-            pendingIndices.forEach(i => {
-                if (itemEls[i]) { itemEls[i].classList.add('scp-lb-item-applied'); itemEls[i].querySelectorAll('button').forEach(b => { b.disabled = true; }); }
-            });
+            for (const change of pending) {
+                    if (!currentCard()) return;
+                if (!current()) throw new Error('The active session changed.');
+                prepared.push(change);
+                hostApplyStarted = true;
+                savedChanges.push(...await applyCharacterProposalWithIntent(journalSession, change, char, msgId, sourceCurrent));
+            }
+            const accepted = [];
+            for (const index of pendingIndices) {
+                const change = pending[pendingIndices.indexOf(index)];
+                const applied = savedChanges.includes(change);
+                const status = applied ? 'applied' : 'failed';
+                const confirmed = await transitionChangeProposalEvent(journalSession, change.proposalId, status,
+                    applied ? {} : { reason: 'The character save failed or its target could not be resolved.' });
+                if (!confirmed) {
+                    toastr.warning('[CharEdit] A character outcome could not be confirmed in the session journal.', EXT_DISPLAY);
+                    continue;
+                }
+                if (!currentCard()) return;
+                itemStates[index] = status;
+                if (applied) {
+                    accepted.push(change);
+                    itemEls[index]?.classList.add('scp-lb-item-applied');
+                }
+                itemEls[index]?.querySelectorAll('button').forEach(b => { b.disabled = true; });
+            }
+            if (accepted.length) {
+                logCharEditHistory(accepted, 'Applied', msgId, char.name, journalSession);
+                toastr.success(`[CharEdit] ${accepted.length} change(s) applied to ${char.name}.`, EXT_DISPLAY);
+            }
+            _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
             countBadge.textContent = `${getPending()} pending`; updateFooter();
             checkAllResolved();
         } catch (e) {
+            if (!currentCard()) return;
+            if (!hostApplyStarted) for (const change of prepared) await prepareChangeProposalEvent(journalSession, change.proposalId, { applyPending: undefined, operationOwner: change });
+            const lateEditPersisted = _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
+            if (!lateEditPersisted) toastr.warning('[CharEdit] A later editor value could not be confirmed in the proposal source; it remains visible for recovery.', EXT_DISPLAY);
             toastr.error(`Failed: ${e.message}`, EXT_DISPLAY);
             applyAllBtn.disabled = false; applyAllBtn.textContent = 'Apply All';
-            if (hasNameField) { pendingIndices.forEach(i => { itemStates[i] = 'pending'; }); _syncAllCardsToMessage(msgId); }
+        } finally {
+            refreshJournalItems();
         }
     });
-    rejectAllBtn.addEventListener('click', () => {
-        const pending = editableChanges.filter((_, i) => itemStates[i] === 'pending');
-        itemStates.forEach((s, i) => { if (s === 'pending') { itemStates[i] = 'rejected'; itemEls[i]?.classList.add('scp-lb-item-rejected'); itemEls[i]?.querySelectorAll('button').forEach(b => { b.disabled = true; }); } });
-        logCharEditHistory(pending, 'Rejected', msgId, char.name);
+    rejectAllBtn.addEventListener('click', async () => {
+        if (!currentCard()) return;
+        if (persistEditedSourceBeforeDecision()) return;
+        const pending = editableChanges.map((change, i) => ({ change, i })).filter(({ change, i }) => !isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)));
+        const rejected = [];
+        for (const { change, i } of pending) {
+            if (!currentCard()) return;
+            if (!await transitionChangeProposalEvent(journalSession, change.proposalId, 'rejected')) {
+                toastr.warning('[CharEdit] Rejection was not confirmed in the session journal.', EXT_DISPLAY);
+                continue;
+            }
+            if (!currentCard()) return;
+            itemStates[i] = 'rejected'; itemEls[i]?.classList.add('scp-lb-item-rejected');
+            itemEls[i]?.querySelectorAll('button').forEach(b => { b.disabled = true; });
+            rejected.push(change);
+        }
+        if (!currentCard()) return;
+        if (rejected.length) logCharEditHistory(rejected, 'Rejected', msgId, char.name, journalSession);
         countBadge.textContent = `${getPending()} pending`; updateFooter();
-        _syncAllCardsToMessage(msgId);
+        _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource);
         checkAllResolved();
     });
 
+    function refreshJournalItems() {
+        if (!currentCard()) return;
+        const acknowledged = getAcknowledgedChangeJournal(journalSession);
+        editableChanges.forEach((change, i) => {
+            const entry = acknowledged.find(entry => entry.id === change.proposalId);
+            const live = getChangeJournal(journalSession).find(entry => entry.id === change.proposalId);
+            itemStates[i] = isProposalSourceIdentityBlocked(journalSession, change) ? 'pending' : (entry?.status || 'pending');
+            const item = itemEls[i];
+            const locked = isProposalSourceIdentityBlocked(journalSession, change) || !!entry?.readOnly || itemStates[i] !== 'pending' || !!live?.applyPending || !!live?.persistence || isChangeProposalOperationLive(live);
+            item.classList.toggle('scp-lb-item-applied', itemStates[i] === 'applied');
+            item.querySelectorAll('input, textarea').forEach(input => { input.disabled = locked; });
+            item.querySelectorAll('button').forEach(button => { button.disabled = locked || (button.className === 'scp-lb-proposal-item-apply' && change.action === 'replace' && !validateReplaceChange(change).valid); });
+            const reason = change.sourceIdentityAmbiguous ? 'The edited proposal ID conflicts with imported history. The source is retained and actions are disabled.' : change.sourceIdentityBusy ? 'This exact source is part of an Apply already being saved. Wait for that attempt to finish.' : !isChangeProposalIdUnique(journalSession, change.proposalId) ? 'Duplicate proposal ID. This imported history is read-only; source retained.' : itemStates[i] === 'failed' ? entry?.reason : live?.persistence ? 'The journal outcome is unconfirmed. Inspect it before retrying.' : '';
+            if (reason) { let el = item.querySelector('.scp-journal-action-reason'); if (!el) { el = document.createElement('div'); el.className = 'scp-journal-action-reason'; item.appendChild(el); } el.textContent = reason; }
+        });
+        updateFooter();
+    }
+
+    refreshJournalItems();
     footer.appendChild(applyAllBtn); footer.appendChild(rejectAllBtn);
     card.appendChild(header); card.appendChild(list); card.appendChild(footer);
     return card;
@@ -774,18 +1188,23 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char) {
 export function renderCharProposalCard(changes, msgEl) {
     if (!changes?.length) return;
     const msgId = msgEl.dataset.id;
-    document.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`).forEach(c => c.remove());
+    msgEl.querySelectorAll(`.scp-char-proposal-card[data-for="${msgId}"]`).forEach(c => c.remove());
 
     const groups = groupChangesByCharacter(changes);
     if (!groups.length) return;
+    const routed = new Set(groups.flatMap(group => group.changes));
+    const preserveUnroutableSource = changes.some(change => !routed.has(change));
+    // Reserve every source ID before splitting the shared block into cards per persona.
+    const reservedProposalIds = new Set(changes.map(change => change.proposalId).filter(Boolean));
 
     const body = msgEl.querySelector('.scp-msg-body');
     const swipeBar = body?.querySelector('.scp-swipe-bar');
 
     groups.forEach(({ char, changes: charChanges }) => {
-        const card = _buildCharProposalCardForCharacter(charChanges, msgEl, char);
+        const card = _buildCharProposalCardForCharacter(charChanges, msgEl, char, reservedProposalIds, preserveUnroutableSource);
         if (body) body.insertBefore(card, swipeBar);
         else msgEl.after(card);
     });
+    _syncAllCardsToMessage(msgId, getCurrentSession(), msgEl, preserveUnroutableSource);
     bringWindowToFront();
 }
