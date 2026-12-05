@@ -10,7 +10,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "(ISC AND AGPL-3.0-only)",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "devDependencies": {
     "@rollup/plugin-terser": "^1.0.0",
