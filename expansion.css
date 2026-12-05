@@ -1,0 +1,583 @@
+.scp-x-overlay {
+    z-index: calc(var(--scp-layer-modal, 31000) + 4);
+    padding: 16px;
+    box-sizing: border-box;
+}
+.scp-x-dialog {
+    width: min(760px, 96vw);
+    max-width: 96vw;
+    height: min(820px, 92dvh);
+    max-height: calc(100dvh - 32px);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.scp-x-wide {
+    width: min(1480px, 97vw);
+    height: 92dvh;
+}
+.scp-x-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.scp-x-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+.scp-x-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.scp-x-toolbar input {
+    flex: 1;
+    min-width: 100px;
+}
+.scp-x-card {
+    padding: 12px;
+    border: 1px solid var(--scp-border, #ffffff25);
+    border-radius: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+.scp-x-muted {
+    opacity: 0.65;
+    font-size: 0.85em;
+}
+.scp-x-card pre {
+    white-space: pre-wrap;
+    max-height: 240px;
+    overflow: auto;
+    margin: 0;
+}
+.scp-x-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    position: relative;
+    font-size: 0.85em;
+}
+.scp-x-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+}
+.scp-x-switch-track {
+    display: inline-flex;
+    align-items: center;
+    width: 30px;
+    height: 18px;
+    flex: none;
+    border-radius: 15px;
+    background: #80808060;
+    transition: background 0.18s;
+    padding: 2px;
+    box-sizing: border-box;
+}
+.scp-x-switch-track > span {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #ddd;
+    transition: transform 0.18s;
+}
+.scp-x-switch input:checked + .scp-x-switch-track {
+    background: var(--scp-accent, #65b9ef);
+}
+.scp-x-switch input:checked + .scp-x-switch-track > span {
+    transform: translateX(12px);
+    background: #fff;
+}
+.scp-x-switch input:focus-visible + .scp-x-switch-track {
+    outline: 2px solid #94d7ff;
+    outline-offset: 3px;
+}
+.scp-x-switch input:disabled ~ span {
+    opacity: 0.4;
+}
+.scp-x-tags {
+    display: inline-flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.scp-x-tag {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--tag-color, #68b5d5) 22%, transparent);
+    border: 1px solid var(--tag-color, #68b5d5);
+}
+.scp-x-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    min-height: 0;
+}
+.scp-x-empty {
+    padding: 32px 12px;
+    text-align: center;
+    opacity: 0.7;
+}
+.scp-pm-nav-row {
+    transition:
+        transform 0.18s,
+        background 0.18s;
+    align-items: center;
+}
+.scp-pm-nav-row .scp-x-switch > span:last-child {
+    display: none;
+}
+.scp-pm-drag {
+    touch-action: none;
+    cursor: grab;
+    padding: 10px 6px;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    flex: none;
+}
+.scp-pm-dragging {
+    opacity: 0.55;
+    background: #65b9ef30;
+}
+.scp-pm-drop {
+    border-top: 2px solid #65b9ef;
+}
+.scp-editor-fullscreen {
+    position: fixed !important;
+    inset: 2dvh 2vw;
+    z-index: calc(var(--scp-layer-modal, 31000) + 15);
+    background: var(--scp-bg, #202027);
+    padding: 18px;
+    display: flex !important;
+    flex-direction: column;
+    border-radius: 12px;
+}
+.scp-editor-fullscreen textarea {
+    flex: 1;
+    min-height: 50dvh !important;
+    resize: none;
+}
+.scp-editor-highlight {
+    white-space: pre-wrap;
+    overflow: auto;
+    max-height: 180px;
+    font: 12px/1.5 monospace;
+    margin: 0;
+    opacity: 0.85;
+}
+.scp-editor-highlight mark {
+    background: #609ddd25;
+    color: #b3dbff;
+}
+.scp-editor-highlight b {
+    color: #d2b5ff;
+}
+.scp-editor-highlight em {
+    color: #95d6bb;
+}
+.scp-ctx-modal-expanded {
+    width: min(1520px, 96vw) !important;
+    max-width: 96vw !important;
+    height: 92dvh !important;
+    max-height: 94dvh !important;
+}
+.scp-session-tools {
+    display: flex;
+    gap: 6px;
+    padding: 6px;
+}
+.scp-session-tools input {
+    min-width: 0;
+    flex: 1;
+}
+.scp-sess-item .scp-x-tags {
+    max-width: 120px;
+    overflow: hidden;
+    flex-wrap: nowrap;
+}
+.scp-msg-actions .scp-x-message-action {
+    opacity: 0.8;
+}
+.scp-palette .scp-x-dialog {
+    height: auto;
+    max-height: 75dvh;
+    margin: 6dvh auto auto;
+    border: 1px solid #64b9ef99;
+    box-shadow: 0 0 24px #60b8ff25;
+    animation: scp-palette-in 0.16s ease-out;
+}
+.scp-palette .scp-x-body {
+    gap: 6px;
+}
+.scp-palette-results {
+    overflow: auto;
+    max-height: 55dvh;
+}
+.scp-palette-result {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: inherit;
+    border: 0;
+    border-radius: 7px;
+    padding: 10px;
+    cursor: pointer;
+}
+.scp-palette-result.active {
+    background: var(--scp-accent-bg, rgba(101, 185, 239, 0.15));
+    outline: 1px solid var(--scp-accent-dim, rgba(101, 185, 239, 0.38));
+}
+.scp-palette-result:disabled {
+    opacity: 0.45;
+}
+.scp-palette-group {
+    font-size: 0.75em;
+    opacity: 0.6;
+    padding: 8px 10px;
+}
+.scp-palette-input {
+    font-size: 18px !important;
+    padding: 12px !important;
+}
+.scp-pin-state {
+    font-size: 12px;
+    color: #e3b979;
+}
+.scp-journal-group > summary {
+    cursor: pointer;
+    padding: 10px;
+    font-weight: 600;
+}
+.scp-journal-group .scp-journal-entry {
+    margin-bottom: 10px;
+}
+.scp-ctx-breakdown {
+    flex: none;
+    padding: 8px 12px;
+    border-top: 1px solid #ffffff20;
+    font-size: 11px;
+}
+.scp-ctx-bar {
+    display: flex;
+    height: 7px;
+    border-radius: 5px;
+    overflow: hidden;
+    margin: 6px 0;
+}
+.scp-ctx-legend {
+    display: flex;
+    gap: 5px 14px;
+    flex-wrap: wrap;
+}
+.scp-ctx-legend button {
+    border: 0;
+    background: none;
+    color: inherit;
+    font-size: inherit;
+    cursor: pointer;
+}
+.scp-ctx-resizer {
+    width: 6px;
+    cursor: col-resize;
+    touch-action: none;
+    flex: none;
+    background: #ffffff09;
+}
+.scp-ctx-nav details > summary {
+    padding: 7px;
+    cursor: pointer;
+}
+.scp-ctx-tree-actions {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    padding: 5px;
+}
+.scp-ctx-copy {
+    font-size: 11px;
+}
+.scp-memory-pending {
+    border-left: 3px solid #e5ba70;
+}
+.scp-memory-locked {
+    border-left: 3px solid #7ab5ed;
+}
+@keyframes scp-palette-in {
+    from {
+        transform: translateY(-15px);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+@keyframes scp-palette-glow {
+    50% {
+        box-shadow: 0 0 30px color-mix(in srgb, var(--scp-accent, #60b8ff) 24%, transparent);
+    }
+}
+@media (max-width: 650px) {
+    .scp-x-overlay {
+        padding: 5px;
+        align-items: flex-start;
+    }
+    .scp-x-dialog {
+        width: 100%;
+        max-width: 100%;
+        height: calc(100dvh - 10px);
+        max-height: calc(100dvh - 10px);
+    }
+    .scp-x-body {
+        padding: 10px;
+    }
+    .scp-x-split {
+        grid-template-columns: 1fr;
+    }
+    .scp-palette .scp-x-dialog {
+        margin: 2dvh auto auto;
+        max-height: 85dvh;
+    }
+    .scp-msg-actions .scp-x-message-action {
+        opacity: 1;
+    }
+    .scp-ctx-resizer {
+        display: none;
+    }
+    .scp-ctx-breakdown {
+        max-height: 115px;
+        overflow: auto;
+    }
+    .scp-ctx-modal-expanded {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: calc(100dvh - 10px) !important;
+    }
+    .scp-editor-fullscreen {
+        inset: 0;
+        max-height: 100dvh;
+        box-sizing: border-box;
+    }
+    .scp-diff-split-table {
+        table-layout: fixed;
+    }
+    .scp-diff-split-table td {
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+    }
+    #scp-char-overlay {
+        padding: 5px !important;
+        box-sizing: border-box;
+        align-items: flex-start !important;
+        top: var(--scp-viewport-top, 0px) !important;
+        height: var(--scp-viewport-height, 100dvh) !important;
+        bottom: auto !important;
+    }
+    #scp-char-overlay > .scp-char-panel {
+        position: relative !important;
+        top: auto !important;
+        transform: none !important;
+        margin: 0 auto !important;
+        height: calc(var(--scp-viewport-height, 100dvh) - 10px) !important;
+        max-height: calc(var(--scp-viewport-height, 100dvh) - 10px) !important;
+        min-height: 0 !important;
+    }
+    .scp-char-body,
+    .scp-char-main {
+        min-height: 0;
+    }
+    .scp-char-header {
+        flex-shrink: 0;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .scp-palette .scp-x-dialog,
+    .scp-pm-nav-row,
+    .scp-x-switch-track,
+    .scp-x-switch-track > span {
+        animation: none;
+        transition: none;
+    }
+}
+
+.scp-x-overlay > .scp-x-dialog {
+    width: min(760px, 96vw);
+    height: min(820px, 92dvh);
+    max-height: calc(100dvh - 32px);
+    background: var(--scp-bg, #202027);
+    color: var(--scp-text, #e2e2e6);
+    border: var(--scp-border, 1px solid #ffffff25);
+}
+.scp-x-overlay > .scp-x-wide {
+    width: min(1480px, 97vw);
+    height: 92dvh;
+}
+.scp-x-card {
+    border: var(--scp-border, 1px solid #ffffff25);
+}
+.scp-palette > .scp-x-dialog {
+    height: auto;
+    max-height: 75dvh;
+}
+.scp-graph-workspace {
+    display: flex;
+    flex: 1;
+    min-height: 300px;
+    gap: 12px;
+}
+.scp-graph-stage {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    min-height: 350px;
+    border: 1px solid #ffffff15;
+    border-radius: 10px;
+    background: radial-gradient(ellipse at center, #60749312, transparent 75%);
+    overflow: hidden;
+}
+.scp-graph-panel {
+    width: 260px;
+    flex: none;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 65dvh;
+}
+.scp-graph-panel pre {
+    white-space: pre-wrap;
+    max-height: 160px;
+    overflow: auto;
+    font-size: 12px;
+}
+.scp-ctx-nav {
+    min-width: 150px !important;
+}
+.scp-ctx-nav details {
+    flex: none;
+}
+.scp-ctx-nav details > summary {
+    font-size: 12px;
+}
+.scp-ctx-body {
+    min-width: 0;
+}
+.scp-ctx-resizer {
+    height: 100%;
+}
+.scp-pm-nav-row .scp-pm-drag:disabled {
+    opacity: 0.25;
+    cursor: default;
+}
+.scp-x-overlay .scp-x-body > .scp-x-body {
+    padding: 0;
+    overflow: visible;
+    flex: none;
+}
+.scp-x-overlay .scp-x-toolbar {
+    flex-shrink: 0;
+}
+.scp-palette .scp-x-body {
+    overflow: hidden;
+}
+.scp-x-field select,
+.scp-x-field input {
+    max-width: 100%;
+}
+@media (max-width: 650px) {
+    .scp-x-overlay > .scp-x-dialog {
+        width: 100%;
+        height: calc(100dvh - 10px);
+        max-height: calc(100dvh - 10px);
+    }
+    .scp-palette > .scp-x-dialog {
+        height: auto;
+        max-height: 85dvh;
+    }
+    .scp-graph-workspace {
+        flex-direction: column;
+        min-height: 550px;
+    }
+    .scp-graph-stage {
+        height: 52dvh;
+        flex: none;
+        min-height: 280px;
+    }
+    .scp-graph-panel {
+        width: 100%;
+        max-height: unset;
+        flex: none;
+        overflow: visible;
+    }
+    .scp-ctx-nav {
+        min-width: 115px !important;
+        width: 32% !important;
+        flex-basis: 32% !important;
+    }
+    .scp-ctx-token-count {
+        font-size: 9px;
+    }
+    #scp-char-overlay > .scp-char-panel {
+        min-height: 0 !important;
+        display: flex;
+        flex-direction: column;
+    }
+    .scp-char-body {
+        flex: 1;
+        overflow: hidden;
+    }
+    .scp-char-main {
+        overflow: auto;
+    }
+}
+
+.scp-pm-library .scp-pm-nav-row .scp-pm-drag {
+    flex: 0 0 30px;
+    align-items: center;
+    padding: 6px;
+}
+@media (max-width: 580px) {
+    #scp-pm-modal .scp-pm-nav {
+        grid-template-columns: minmax(0, 1fr);
+        max-height: 25dvh;
+    }
+}
+.scp-x-card pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    overflow: auto;
+}
+.scp-msg .scp-msg-actions {
+    z-index: 2;
+}
+.scp-msg:focus-within .scp-msg-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+    .scp-msg .scp-msg-actions {
+        position: static;
+        opacity: 1;
+        pointer-events: auto;
+        flex-wrap: wrap;
+        min-height: 28px;
+        margin-top: 6px;
+    }
+}
