@@ -2,7 +2,7 @@
 ![Banner](Assets/Github/Banner.png)
 
 [![SillyTavern Extension](https://img.shields.io/badge/SillyTavern-Extension-blue.svg)](https://docs.sillytavern.app/)
-[![License](https://img.shields.io/badge/License-ISC%20%2F%20AGPL--3.0-green.svg)](package.json)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 
 Let's be honest: keeping track of roleplay lore, remembering NPC motivations, and fighting writer's block gets tiring fast.
 
