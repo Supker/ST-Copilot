@@ -1196,9 +1196,13 @@ export async function readSessionFile(fileId, { legacy = false, expectedOwner = 
         const payload = _withoutRecordedToolHistory(parsed);
         if (!payload || typeof payload !== 'object') return { kind: 'corrupt' };
         // Explicit identity is authoritative even when the body is also malformed.
-        if (expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId)) return { kind: 'conflict' };
+        if (expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId)) {
+            return { kind: 'conflict', payload: _validBucket(payload.bucket) ? payload : null };
+        }
         if (expectedOwner && requireExactIdentity && payload._version === 4 &&
-            (!_sameOwner(payload.owner, expectedOwner) || payload.file_id !== fileId || payload.chat_id_reference !== expectedChatId)) return { kind: 'conflict' };
+            (!_sameOwner(payload.owner, expectedOwner) || payload.file_id !== fileId || payload.chat_id_reference !== expectedChatId)) {
+            return { kind: 'conflict', payload: _validBucket(payload.bucket) ? payload : null };
+        }
         if (!_validBucket(payload.bucket)) return { kind: 'corrupt' };
         if (!legacy && (payload._version !== 4 || typeof payload.chat_id_reference !== 'string')) {
             return { kind: expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId) ? 'conflict' : 'corrupt' };
@@ -1698,8 +1702,8 @@ export function retryPendingChatLink() {
     return _withPendingLinkRetryLease(record, () => _retryPendingChatLink(record));
 }
 
-/** Forget only a currently linked file after a fresh direct 404, without deleting it. */
-export async function forgetMissingSessionLink(fileId = _currentSessionFileId) {
+/** Forget a currently linked file after a fresh direct 404 (or force-detach a blocked link), without deleting any file on disk. */
+export async function forgetMissingSessionLink(fileId = _currentSessionFileId, { forceDetach = false } = {}) {
     const identity = getChatStorageIdentity(), generation = _initGeneration;
     const ctx = SillyTavern.getContext(), chatId = _currentChatId(ctx), owner = _owner(ctx);
     const failure = _loadFailures.get(_failureKey(fileId, identity));
@@ -1716,14 +1720,21 @@ export async function forgetMissingSessionLink(fileId = _currentSessionFileId) {
         JSON.stringify(_owner()) === JSON.stringify(owner) && _reservations.get(fileId) === reservation &&
         (ctx.chatMetadata?.st_copilot === pointerAtStart || JSON.stringify(ctx.chatMetadata?.st_copilot) === JSON.stringify(pointerAtStart)) && idle();
     const confirmedDeleted = failure?.deletedConfirmed === true;
-    if (!owner || (!confirmedDeleted && !pendingMissing && failure?.kind !== 'conflict') || !current() || (!confirmedDeleted && !pendingMissing &&
-        (ctx.chatMetadata?.st_copilot?.format !== 'v4' || ctx.chatMetadata.st_copilot.chat_id !== chatId ||
-            ctx.chatMetadata.st_copilot.file_id !== fileId))) return { status: 'stale' };
-    if (!confirmedDeleted) {
-        let response;
-        try { response = await fetch(_sessionFileUrl(fileId), { cache: 'no-store' }); } catch (_) { return { status: 'unavailable' }; }
-        if (!current()) return { status: 'stale' };
-        if (response.redirected || response.status !== 404) return { status: 'unavailable' };
+    if (!owner || !current()) return { status: 'stale' };
+    if (!forceDetach) {
+        if ((!confirmedDeleted && !pendingMissing && failure?.kind !== 'conflict') || (!confirmedDeleted && !pendingMissing &&
+            (ctx.chatMetadata?.st_copilot?.format !== 'v4' || ctx.chatMetadata.st_copilot.chat_id !== chatId ||
+                ctx.chatMetadata.st_copilot.file_id !== fileId))) return { status: 'stale' };
+        if (!confirmedDeleted) {
+            let response;
+            try { response = await fetch(_sessionFileUrl(fileId), { cache: 'no-store' }); } catch (_) { return { status: 'unavailable' }; }
+            if (!current()) return { status: 'stale' };
+            if (response.redirected || response.status !== 404) return { status: 'unavailable' };
+        }
+    }
+    if (forceDetach && failure) {
+        failure.freshStarted = true;
+        failure.serverConflictResolved = true;
     }
     if (pendingMissing) {
         const holdKey = _linkKey(ctx), held = _pendingLinkHolds.get(holdKey);
@@ -2110,7 +2121,7 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
         return gen === _initGeneration && getChatStorageIdentity(current) === expected ? current : null;
     };
     const superseded = () => !currentContext();
-    const blockLoad = (fileId, kind, draft = null, source = null, notify = true) => {
+    const blockLoad = (fileId, kind, draft = null, source = null, notify = true, reason = '') => {
         const capacityDenied = !!draft?.bucket && !_hasRecoveryCapacity(_owner(ctx), chatId, fileId);
         if (capacityDenied) {
             // The source remains linked on the host, so do not retain a 65th
@@ -2125,9 +2136,47 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
         _blockedLoad = { fileId, identity };
         _currentSessionFileId = fileId; _bucketChatId = chatId; _loadedChatIdentity = identity;
         _inMemoryBucket = _emptyBucket(); _fileOnDisk = false;
+        _dbgAdd('STORAGE_LOAD_BLOCKED', {
+            fileId, kind, reason: reason || kind, chatId,
+            metaFormat: meta?.format || null, metaFileId: meta?.file_id || null, metaChatId: meta?.chat_id || null,
+            owner: _owner(ctx),
+        });
         if (notify || capacityDenied) toastr.warning(kind === 'ownerless'
             ? 'Session storage from an older or different Copilot build was found; ownership cannot be verified. Open Sessions → Session files and use Copy into this chat to open it here. The original is kept.'
-            : 'Session storage could not be loaded. The original file remains linked. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            : kind === 'copy'
+                ? 'This branch still points to its parent session file. Open Sessions → Session files to retry copying it into this branch.'
+                : 'Session storage could not be loaded. The original file remains linked. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+    };
+    const autoForkPayload = async (sourceFileId, sourcePayload, source = null, reason = 'auto-fork') => {
+        blockLoad(sourceFileId, 'copy', sourcePayload, source, false, reason);
+        if (getSessionRecoveryStatus()?.status === 'load-copy') {
+            const result = await copyRecoverySession(sourceFileId);
+            if (!result?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically copy sessions into this chat. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return result;
+        }
+        return null;
+    };
+    const startFreshOnMissing = (missingFileId, reason) => {
+        const freshId = _newFileId();
+        if (!_hasRecoveryCapacity(_owner(ctx), chatId, freshId)) {
+            blockLoad(missingFileId, 'capacity', null, null, true, reason);
+            return { status: 'capacity' };
+        }
+        const current = currentContext();
+        if (!current?.chatMetadata) return;
+        current.chatMetadata.st_copilot = { format: 'cleared' };
+        const nextIdentity = getChatStorageIdentity(current);
+        _activationGeneration++;
+        _activationKey = nextIdentity;
+        _fileOwners.set(freshId, _owner(current));
+        _trustedBases.set(freshId, { kind: 'missing' });
+        _reservations.set(freshId, { identity: nextIdentity, chatId, onDisk: false, bucket: _emptyBucket() });
+        _applyLoadedState({ fileId: freshId, bucket: _emptyBucket(), onDisk: false, chatId, identity: nextIdentity });
+        _requestMetadataSave(current);
+        _dbgAdd('STORAGE_MISSING_AUTO_FRESH', { missingFileId, freshId, chatId, reason });
+        return { status: 'cleared', fileId: freshId };
     };
 
     // Reinitialization cannot turn a published-pointer 404 into a writable
@@ -2393,8 +2442,14 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
         meta.file_id === ackedLink.sourceId && meta.chat_id !== chatId) {
         const copyFailure = _loadFailures.get(_failureKey(ackedLink.sourceId, identity));
         if (copyFailure?.destination === ackedLink.fileId && copyFailure.kind === 'copy') {
-            blockLoad(ackedLink.sourceId, 'copy', copyFailure.draft || null);
-            return;
+            if (copyFailure.running) await copyFailure.running;
+            if (superseded()) return;
+            blockLoad(ackedLink.sourceId, 'copy', copyFailure.draft || null, null, false);
+            const restored = await copyRecoverySession(ackedLink.sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
         }
     }
     if ((!freshDecision || ackedLink?.fileId !== freshDecision.sourceId) && ackedLink?.fileAck && !ackedLink.sourceId && ackedLink.expectedIdentity === identity && ackedLink.chatId === chatId &&
@@ -2532,9 +2587,18 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
         meta?.format === 'v4' && meta.file_id === value.sourceId && meta.chat_id !== chatId &&
         _loadFailures.get(_failureKey(value.sourceId, identity))?.destination === id);
     if (unconfirmedChildCopy) {
-        const [destinationId, reservation] = unconfirmedChildCopy;
+        const [, reservation] = unconfirmedChildCopy;
         const failure = _loadFailures.get(_failureKey(reservation.sourceId, identity));
-        blockLoad(reservation.sourceId, 'copy', failure?.draft || null);
+        if (failure?.running) await failure.running;
+        if (superseded()) return;
+        blockLoad(reservation.sourceId, 'copy', failure?.draft || null, null, false);
+        if (failure?.acked) {
+            const restored = await copyRecoverySession(reservation.sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
+        }
         return;
     }
     const failedSourceCopy = meta?.format === 'v4' && meta.chat_id === chatId &&
@@ -2586,6 +2650,14 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
     if (pendingLink && (pendingLink.sourceId || pendingLink.offChatAck) && pendingLink.expectedIdentity === identity && pendingLink.chatId === chatId) {
         const sourceId = pendingLink.sourceId || pendingLink.fileId;
         const prior = _loadFailures.get(_failureKey(sourceId, identity));
+        if (prior?.kind === 'copy' && prior.acked && prior.destination === pendingLink.fileId) {
+            blockLoad(sourceId, 'copy', prior.draft || null, null, false);
+            const restored = await copyRecoverySession(sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
+        }
         blockLoad(sourceId, prior?.kind || 'copy', prior?.draft);
         return;
     }
@@ -2601,7 +2673,16 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
     if (meta && meta.file_id && meta.format === 'v4') {
         const priorCopy = _loadFailures.get(_failureKey(meta.file_id, identity));
         if ((priorCopy?.kind === 'copy' && (priorCopy.draft || priorCopy.destination)) || (priorCopy?.destination && priorCopy.kind === 'ownerless')) {
-            blockLoad(meta.file_id, priorCopy.kind, priorCopy.draft);
+            if (priorCopy.kind === 'copy' && priorCopy.running) await priorCopy.running;
+            if (superseded()) return;
+            blockLoad(meta.file_id, priorCopy.kind, priorCopy.draft, null, priorCopy.kind !== 'copy');
+            if (priorCopy.kind === 'copy' && priorCopy.acked) {
+                const restored = await copyRecoverySession(meta.file_id);
+                if (!restored?.bodyInstalled && !superseded()) {
+                    toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+                }
+                return restored;
+            }
             return;
         }
         const closedDraft = _closedDrafts.get(meta.file_id);
@@ -2635,33 +2716,23 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             targetFileId = meta.file_id;
             const loaded = await readSessionFile(targetFileId, { expectedOwner: _owner(ctx), expectedChatId: chatId });
             if (superseded()) return;
-            if (loaded.kind !== 'file' || loaded.payload.chat_id_reference !== chatId) {
-                blockLoad(targetFileId, loaded.kind === 'file' || loaded.kind === 'missing' ? 'conflict' : loaded.kind);
-                if (loaded.kind === 'missing') _loadFailures.get(_failureKey(targetFileId, identity)).publishedPointerMissing = true;
+            if (loaded.kind === 'missing') {
+                startFreshOnMissing(targetFileId, 'v4-missing');
+                return;
+            }
+            if (loaded.kind === 'conflict' && loaded.payload) {
+                await autoForkPayload(targetFileId, loaded.payload, null, 'v4-identity-mismatch');
+                return;
+            }
+            if (loaded.kind !== 'file') {
+                blockLoad(targetFileId, loaded.kind, null, null, true, 'v4-' + loaded.kind);
                 return;
             }
             payload = loaded.payload;
-            if (_contradictsIdentity(payload, _owner(ctx), chatId, targetFileId)) { blockLoad(targetFileId, 'conflict'); return; }
-            if (!payload.owner || !payload.file_id) {
-                const verified = payload._version === 4 && await hasDirectLegacyLink(ctx, _owner(ctx), chatId, targetFileId);
-                if (superseded()) return;
-                const hash = verified ? await _payloadFingerprint(payload) : null;
-                if (superseded()) return;
-                blockLoad(targetFileId, 'ownerless', payload, null, !verified);
-                if (verified && getSessionRecoveryStatus()?.status === 'load-ownerless') {
-                    const migration = _loadFailures.get(_failureKey(targetFileId, identity));
-                    // A previous manual recovery notice may hold an older read.
-                    // Bind this automatic copy and its retry digest to the same bytes.
-                    migration.draft = payload;
-                    migration.bucket = payload.bucket;
-                    migration.automaticSourceHash = hash;
-                    const result = await copyRecoverySession(targetFileId);
-                    if (!result.bodyInstalled && !superseded())
-                        toastr.warning('Could not finish upgrading session storage. Open Sessions → Session files to retry. Your original file is preserved.', EXT_DISPLAY);
-                }
+            if (payload.chat_id_reference !== chatId || _contradictsIdentity(payload, _owner(ctx), chatId, targetFileId) || !payload.owner || !payload.file_id || !_matchesOwner(payload, _owner(ctx), chatId, targetFileId)) {
+                await autoForkPayload(targetFileId, payload, null, !payload.owner || !payload.file_id ? 'v4-ownerless-upgrade' : 'v4-identity-mismatch');
                 return;
             }
-            if (!_matchesOwner(payload, _owner(ctx), chatId, targetFileId)) { blockLoad(targetFileId, 'conflict'); return; }
             if (payload) {
                 const reservation = _reservations.get(targetFileId);
                 const trusted = await _trustedFile(payload);
@@ -2678,15 +2749,18 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             }
             onDisk = !!payload;
         } else {
-            // An inherited parent pointer pauses this child until explicit attachment or copy.
+            // An inherited parent pointer automatically forks an independent copy for this branch.
             const parent = await readSessionFile(meta.file_id, { expectedOwner: _owner(ctx), expectedChatId: meta.chat_id });
             if (superseded()) return;
-            if (parent.kind !== 'file') { blockLoad(meta.file_id, parent.kind === 'missing' ? 'conflict' : parent.kind); return; }
-            if (_contradictsIdentity(parent.payload, _owner(ctx), meta.chat_id, meta.file_id)) { blockLoad(meta.file_id, 'conflict'); return; }
-            if (parent.payload.chat_id_reference !== meta.chat_id) { blockLoad(meta.file_id, 'conflict'); return; }
-            if (!parent.payload.owner || !parent.payload.file_id) { blockLoad(meta.file_id, 'ownerless', parent.payload); return; }
-            if (!_matchesOwner(parent.payload, _owner(ctx), meta.chat_id, meta.file_id)) { blockLoad(meta.file_id, 'conflict'); return; }
-            blockLoad(meta.file_id, 'copy', parent.payload);
+            if (parent.kind === 'missing') {
+                startFreshOnMissing(meta.file_id, 'branch-parent-missing');
+                return;
+            }
+            if ((parent.kind === 'file' || parent.kind === 'conflict') && parent.payload) {
+                await autoForkPayload(meta.file_id, parent.payload, null, 'branch-auto-fork');
+                return;
+            }
+            blockLoad(meta.file_id, parent.kind, null, null, true, 'branch-' + parent.kind);
             return;
         }
     } else {
@@ -2707,12 +2781,23 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             legacySourceId = meta.file_id;
             const explicit = await readSessionFile(meta.file_id, { legacy: true });
             if (superseded()) return;
-            if (explicit.kind !== 'file') { _trustedBases.delete(targetFileId); blockLoad(meta.file_id, explicit.kind === 'missing' ? 'conflict' : explicit.kind); return; }
-            payload = explicit.payload;
+            if (explicit.kind === 'missing') {
+                _trustedBases.delete(targetFileId);
+                startFreshOnMissing(meta.file_id, 'legacy-v3-missing');
+                return;
+            }
+            if (explicit.kind !== 'file') {
+                _trustedBases.delete(targetFileId);
+                blockLoad(meta.file_id, explicit.kind, null, null, true, 'legacy-v3-' + explicit.kind);
+                return;
+            }
+            _trustedBases.delete(targetFileId);
+            await autoForkPayload(meta.file_id, explicit.payload, null, 'legacy-v3-auto-fork');
+            return;
         } else {
             payload = meta?.format === 'cleared' ? null : await loadSessionFile(legacyId);
             if (superseded()) return;
-            if (payload === false) { _trustedBases.delete(targetFileId); blockLoad(legacyId, 'unavailable'); return; }
+            if (payload === false) { _trustedBases.delete(targetFileId); blockLoad(legacyId, 'unavailable', null, null, true, 'legacy-unavailable'); return; }
         }
 
         if (!payload && meta?.format !== 'cleared') {
@@ -2730,6 +2815,11 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             }
         }
         migrated = !!(payload && payload !== false);
+        if (migrated && (!settingsSource || settingsSource.slot !== 'unified')) {
+            _trustedBases.delete(targetFileId);
+            await autoForkPayload(legacySourceId, payload, settingsSource, 'legacy-auto-fork');
+            return;
+        }
         if (migrated && _contradictsIdentity(payload, _owner(ctx), chatId, legacySourceId)) {
             _trustedBases.delete(targetFileId); blockLoad(legacySourceId, 'conflict'); return;
         }

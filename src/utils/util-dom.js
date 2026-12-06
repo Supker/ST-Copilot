@@ -42,7 +42,7 @@ export function autoResize(el) {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
 }
 
-export function showCustomDialog({ type = 'alert', title = '', message = '', htmlMessage = '', defaultValue = '', placeholder = '', delayConfirm = 0 }) {
+export function showCustomDialog({ type = 'alert', title = '', message = '', htmlMessage = '', defaultValue = '', placeholder = '', delayConfirm = 0, onRender = null }) {
     return new Promise(resolve => {
         const overlay = document.createElement('div');
         overlay.className = 'scp-dialog-overlay';
@@ -94,6 +94,8 @@ export function showCustomDialog({ type = 'alert', title = '', message = '', htm
                 }
             }, 1000);
         }
+
+        if (typeof onRender === 'function') onRender(overlay, close);
 
         if (input) { input.focus(); input.select(); } else if (currentDelay <= 0) { setTimeout(() => okBtn.focus(), 50); }
 

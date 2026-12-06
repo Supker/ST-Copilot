@@ -2282,7 +2282,7 @@ function autoResize(el) {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
 }
 
-function showCustomDialog({ type = 'alert', title = '', message = '', htmlMessage = '', defaultValue = '', placeholder = '', delayConfirm = 0 }) {
+function showCustomDialog({ type = 'alert', title = '', message = '', htmlMessage = '', defaultValue = '', placeholder = '', delayConfirm = 0, onRender = null }) {
     return new Promise(resolve => {
         const overlay = document.createElement('div');
         overlay.className = 'scp-dialog-overlay';
@@ -2334,6 +2334,8 @@ function showCustomDialog({ type = 'alert', title = '', message = '', htmlMessag
                 }
             }, 1000);
         }
+
+        if (typeof onRender === 'function') onRender(overlay, close);
 
         if (input) { input.focus(); input.select(); } else if (currentDelay <= 0) { setTimeout(() => okBtn.focus(), 50); }
 
@@ -3576,9 +3578,13 @@ async function readSessionFile(fileId, { legacy = false, expectedOwner = null, e
         const payload = _withoutRecordedToolHistory(parsed);
         if (!payload || typeof payload !== 'object') return { kind: 'corrupt' };
         // Explicit identity is authoritative even when the body is also malformed.
-        if (expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId)) return { kind: 'conflict' };
+        if (expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId)) {
+            return { kind: 'conflict', payload: _validBucket(payload.bucket) ? payload : null };
+        }
         if (expectedOwner && requireExactIdentity && payload._version === 4 &&
-            (!_sameOwner(payload.owner, expectedOwner) || payload.file_id !== fileId || payload.chat_id_reference !== expectedChatId)) return { kind: 'conflict' };
+            (!_sameOwner(payload.owner, expectedOwner) || payload.file_id !== fileId || payload.chat_id_reference !== expectedChatId)) {
+            return { kind: 'conflict', payload: _validBucket(payload.bucket) ? payload : null };
+        }
         if (!_validBucket(payload.bucket)) return { kind: 'corrupt' };
         if (!legacy && (payload._version !== 4 || typeof payload.chat_id_reference !== 'string')) {
             return { kind: expectedOwner && _contradictsIdentity(payload, expectedOwner, expectedChatId, fileId) ? 'conflict' : 'corrupt' };
@@ -4078,8 +4084,8 @@ function retryPendingChatLink() {
     return _withPendingLinkRetryLease(record, () => _retryPendingChatLink());
 }
 
-/** Forget only a currently linked file after a fresh direct 404, without deleting it. */
-async function forgetMissingSessionLink(fileId = _currentSessionFileId) {
+/** Forget a currently linked file after a fresh direct 404 (or force-detach a blocked link), without deleting any file on disk. */
+async function forgetMissingSessionLink(fileId = _currentSessionFileId, { forceDetach = false } = {}) {
     const identity = getChatStorageIdentity(), generation = _initGeneration;
     const ctx = SillyTavern.getContext(), chatId = _currentChatId(ctx), owner = _owner(ctx);
     const failure = _loadFailures.get(_failureKey(fileId, identity));
@@ -4096,14 +4102,21 @@ async function forgetMissingSessionLink(fileId = _currentSessionFileId) {
         JSON.stringify(_owner()) === JSON.stringify(owner) && _reservations.get(fileId) === reservation &&
         (ctx.chatMetadata?.st_copilot === pointerAtStart || JSON.stringify(ctx.chatMetadata?.st_copilot) === JSON.stringify(pointerAtStart)) && idle();
     const confirmedDeleted = failure?.deletedConfirmed === true;
-    if (!owner || (!confirmedDeleted && !pendingMissing && failure?.kind !== 'conflict') || !current() || (!confirmedDeleted && !pendingMissing &&
-        (ctx.chatMetadata?.st_copilot?.format !== 'v4' || ctx.chatMetadata.st_copilot.chat_id !== chatId ||
-            ctx.chatMetadata.st_copilot.file_id !== fileId))) return { status: 'stale' };
-    if (!confirmedDeleted) {
-        let response;
-        try { response = await fetch(_sessionFileUrl(fileId), { cache: 'no-store' }); } catch (_) { return { status: 'unavailable' }; }
-        if (!current()) return { status: 'stale' };
-        if (response.redirected || response.status !== 404) return { status: 'unavailable' };
+    if (!owner || !current()) return { status: 'stale' };
+    if (!forceDetach) {
+        if ((!confirmedDeleted && !pendingMissing && failure?.kind !== 'conflict') || (!confirmedDeleted && !pendingMissing &&
+            (ctx.chatMetadata?.st_copilot?.format !== 'v4' || ctx.chatMetadata.st_copilot.chat_id !== chatId ||
+                ctx.chatMetadata.st_copilot.file_id !== fileId))) return { status: 'stale' };
+        if (!confirmedDeleted) {
+            let response;
+            try { response = await fetch(_sessionFileUrl(fileId), { cache: 'no-store' }); } catch (_) { return { status: 'unavailable' }; }
+            if (!current()) return { status: 'stale' };
+            if (response.redirected || response.status !== 404) return { status: 'unavailable' };
+        }
+    }
+    if (forceDetach && failure) {
+        failure.freshStarted = true;
+        failure.serverConflictResolved = true;
     }
     if (pendingMissing) {
         const holdKey = _linkKey(ctx), held = _pendingLinkHolds.get(holdKey);
@@ -4490,7 +4503,7 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
         return gen === _initGeneration && getChatStorageIdentity(current) === expected ? current : null;
     };
     const superseded = () => !currentContext();
-    const blockLoad = (fileId, kind, draft = null, source = null, notify = true) => {
+    const blockLoad = (fileId, kind, draft = null, source = null, notify = true, reason = '') => {
         const capacityDenied = !!draft?.bucket && !_hasRecoveryCapacity(_owner(ctx), chatId, fileId);
         if (capacityDenied) {
             // The source remains linked on the host, so do not retain a 65th
@@ -4505,9 +4518,47 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
         _blockedLoad = { fileId, identity };
         _currentSessionFileId = fileId; _bucketChatId = chatId; _loadedChatIdentity = identity;
         _inMemoryBucket = _emptyBucket(); _fileOnDisk = false;
+        _dbgAdd('STORAGE_LOAD_BLOCKED', {
+            fileId, kind, reason: reason || kind, chatId,
+            metaFormat: meta?.format || null, metaFileId: meta?.file_id || null, metaChatId: meta?.chat_id || null,
+            owner: _owner(ctx),
+        });
         if (notify || capacityDenied) toastr.warning(kind === 'ownerless'
             ? 'Session storage from an older or different Copilot build was found; ownership cannot be verified. Open Sessions → Session files and use Copy into this chat to open it here. The original is kept.'
-            : 'Session storage could not be loaded. The original file remains linked. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            : kind === 'copy'
+                ? 'This branch still points to its parent session file. Open Sessions → Session files to retry copying it into this branch.'
+                : 'Session storage could not be loaded. The original file remains linked. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+    };
+    const autoForkPayload = async (sourceFileId, sourcePayload, source = null, reason = 'auto-fork') => {
+        blockLoad(sourceFileId, 'copy', sourcePayload, source, false, reason);
+        if (getSessionRecoveryStatus()?.status === 'load-copy') {
+            const result = await copyRecoverySession(sourceFileId);
+            if (!result?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically copy sessions into this chat. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return result;
+        }
+        return null;
+    };
+    const startFreshOnMissing = (missingFileId, reason) => {
+        const freshId = _newFileId();
+        if (!_hasRecoveryCapacity(_owner(ctx), chatId, freshId)) {
+            blockLoad(missingFileId, 'capacity', null, null, true, reason);
+            return { status: 'capacity' };
+        }
+        const current = currentContext();
+        if (!current?.chatMetadata) return;
+        current.chatMetadata.st_copilot = { format: 'cleared' };
+        const nextIdentity = getChatStorageIdentity(current);
+        _activationGeneration++;
+        _activationKey = nextIdentity;
+        _fileOwners.set(freshId, _owner(current));
+        _trustedBases.set(freshId, { kind: 'missing' });
+        _reservations.set(freshId, { identity: nextIdentity, chatId, onDisk: false, bucket: _emptyBucket() });
+        _applyLoadedState({ fileId: freshId, bucket: _emptyBucket(), onDisk: false, chatId, identity: nextIdentity });
+        _requestMetadataSave(current);
+        _dbgAdd('STORAGE_MISSING_AUTO_FRESH', { missingFileId, freshId, chatId, reason });
+        return { status: 'cleared', fileId: freshId };
     };
 
     // Reinitialization cannot turn a published-pointer 404 into a writable
@@ -4773,8 +4824,14 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
         meta.file_id === ackedLink.sourceId && meta.chat_id !== chatId) {
         const copyFailure = _loadFailures.get(_failureKey(ackedLink.sourceId, identity));
         if (copyFailure?.destination === ackedLink.fileId && copyFailure.kind === 'copy') {
-            blockLoad(ackedLink.sourceId, 'copy', copyFailure.draft || null);
-            return;
+            if (copyFailure.running) await copyFailure.running;
+            if (superseded()) return;
+            blockLoad(ackedLink.sourceId, 'copy', copyFailure.draft || null, null, false);
+            const restored = await copyRecoverySession(ackedLink.sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
         }
     }
     if ((!freshDecision || ackedLink?.fileId !== freshDecision.sourceId) && ackedLink?.fileAck && !ackedLink.sourceId && ackedLink.expectedIdentity === identity && ackedLink.chatId === chatId &&
@@ -4912,9 +4969,18 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
         meta?.format === 'v4' && meta.file_id === value.sourceId && meta.chat_id !== chatId &&
         _loadFailures.get(_failureKey(value.sourceId, identity))?.destination === id);
     if (unconfirmedChildCopy) {
-        const [destinationId, reservation] = unconfirmedChildCopy;
+        const [, reservation] = unconfirmedChildCopy;
         const failure = _loadFailures.get(_failureKey(reservation.sourceId, identity));
-        blockLoad(reservation.sourceId, 'copy', failure?.draft || null);
+        if (failure?.running) await failure.running;
+        if (superseded()) return;
+        blockLoad(reservation.sourceId, 'copy', failure?.draft || null, null, false);
+        if (failure?.acked) {
+            const restored = await copyRecoverySession(reservation.sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
+        }
         return;
     }
     const failedSourceCopy = meta?.format === 'v4' && meta.chat_id === chatId &&
@@ -4966,6 +5032,14 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
     if (pendingLink && (pendingLink.sourceId || pendingLink.offChatAck) && pendingLink.expectedIdentity === identity && pendingLink.chatId === chatId) {
         const sourceId = pendingLink.sourceId || pendingLink.fileId;
         const prior = _loadFailures.get(_failureKey(sourceId, identity));
+        if (prior?.kind === 'copy' && prior.acked && prior.destination === pendingLink.fileId) {
+            blockLoad(sourceId, 'copy', prior.draft || null, null, false);
+            const restored = await copyRecoverySession(sourceId);
+            if (!restored?.bodyInstalled && !superseded()) {
+                toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+            }
+            return restored;
+        }
         blockLoad(sourceId, prior?.kind || 'copy', prior?.draft);
         return;
     }
@@ -4981,7 +5055,16 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
     if (meta && meta.file_id && meta.format === 'v4') {
         const priorCopy = _loadFailures.get(_failureKey(meta.file_id, identity));
         if ((priorCopy?.kind === 'copy' && (priorCopy.draft || priorCopy.destination)) || (priorCopy?.destination && priorCopy.kind === 'ownerless')) {
-            blockLoad(meta.file_id, priorCopy.kind, priorCopy.draft);
+            if (priorCopy.kind === 'copy' && priorCopy.running) await priorCopy.running;
+            if (superseded()) return;
+            blockLoad(meta.file_id, priorCopy.kind, priorCopy.draft, null, priorCopy.kind !== 'copy');
+            if (priorCopy.kind === 'copy' && priorCopy.acked) {
+                const restored = await copyRecoverySession(meta.file_id);
+                if (!restored?.bodyInstalled && !superseded()) {
+                    toastr.warning('Could not automatically finish copying parent sessions into this branch. Open Sessions → Session files to retry.', EXT_DISPLAY, { timeOut: 15000 });
+                }
+                return restored;
+            }
             return;
         }
         const closedDraft = _closedDrafts.get(meta.file_id);
@@ -5015,33 +5098,23 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
             targetFileId = meta.file_id;
             const loaded = await readSessionFile(targetFileId, { expectedOwner: _owner(ctx), expectedChatId: chatId });
             if (superseded()) return;
-            if (loaded.kind !== 'file' || loaded.payload.chat_id_reference !== chatId) {
-                blockLoad(targetFileId, loaded.kind === 'file' || loaded.kind === 'missing' ? 'conflict' : loaded.kind);
-                if (loaded.kind === 'missing') _loadFailures.get(_failureKey(targetFileId, identity)).publishedPointerMissing = true;
+            if (loaded.kind === 'missing') {
+                startFreshOnMissing(targetFileId, 'v4-missing');
+                return;
+            }
+            if (loaded.kind === 'conflict' && loaded.payload) {
+                await autoForkPayload(targetFileId, loaded.payload, null, 'v4-identity-mismatch');
+                return;
+            }
+            if (loaded.kind !== 'file') {
+                blockLoad(targetFileId, loaded.kind, null, null, true, 'v4-' + loaded.kind);
                 return;
             }
             payload = loaded.payload;
-            if (_contradictsIdentity(payload, _owner(ctx), chatId, targetFileId)) { blockLoad(targetFileId, 'conflict'); return; }
-            if (!payload.owner || !payload.file_id) {
-                const verified = payload._version === 4 && await hasDirectLegacyLink(ctx, _owner(ctx), chatId, targetFileId);
-                if (superseded()) return;
-                const hash = verified ? await _payloadFingerprint(payload) : null;
-                if (superseded()) return;
-                blockLoad(targetFileId, 'ownerless', payload, null, !verified);
-                if (verified && getSessionRecoveryStatus()?.status === 'load-ownerless') {
-                    const migration = _loadFailures.get(_failureKey(targetFileId, identity));
-                    // A previous manual recovery notice may hold an older read.
-                    // Bind this automatic copy and its retry digest to the same bytes.
-                    migration.draft = payload;
-                    migration.bucket = payload.bucket;
-                    migration.automaticSourceHash = hash;
-                    const result = await copyRecoverySession(targetFileId);
-                    if (!result.bodyInstalled && !superseded())
-                        toastr.warning('Could not finish upgrading session storage. Open Sessions → Session files to retry. Your original file is preserved.', EXT_DISPLAY);
-                }
+            if (payload.chat_id_reference !== chatId || _contradictsIdentity(payload, _owner(ctx), chatId, targetFileId) || !payload.owner || !payload.file_id || !_matchesOwner(payload, _owner(ctx), chatId, targetFileId)) {
+                await autoForkPayload(targetFileId, payload, null, !payload.owner || !payload.file_id ? 'v4-ownerless-upgrade' : 'v4-identity-mismatch');
                 return;
             }
-            if (!_matchesOwner(payload, _owner(ctx), chatId, targetFileId)) { blockLoad(targetFileId, 'conflict'); return; }
             if (payload) {
                 const reservation = _reservations.get(targetFileId);
                 const trusted = await _trustedFile(payload);
@@ -5058,15 +5131,18 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
             }
             onDisk = !!payload;
         } else {
-            // An inherited parent pointer pauses this child until explicit attachment or copy.
+            // An inherited parent pointer automatically forks an independent copy for this branch.
             const parent = await readSessionFile(meta.file_id, { expectedOwner: _owner(ctx), expectedChatId: meta.chat_id });
             if (superseded()) return;
-            if (parent.kind !== 'file') { blockLoad(meta.file_id, parent.kind === 'missing' ? 'conflict' : parent.kind); return; }
-            if (_contradictsIdentity(parent.payload, _owner(ctx), meta.chat_id, meta.file_id)) { blockLoad(meta.file_id, 'conflict'); return; }
-            if (parent.payload.chat_id_reference !== meta.chat_id) { blockLoad(meta.file_id, 'conflict'); return; }
-            if (!parent.payload.owner || !parent.payload.file_id) { blockLoad(meta.file_id, 'ownerless', parent.payload); return; }
-            if (!_matchesOwner(parent.payload, _owner(ctx), meta.chat_id, meta.file_id)) { blockLoad(meta.file_id, 'conflict'); return; }
-            blockLoad(meta.file_id, 'copy', parent.payload);
+            if (parent.kind === 'missing') {
+                startFreshOnMissing(meta.file_id, 'branch-parent-missing');
+                return;
+            }
+            if ((parent.kind === 'file' || parent.kind === 'conflict') && parent.payload) {
+                await autoForkPayload(meta.file_id, parent.payload, null, 'branch-auto-fork');
+                return;
+            }
+            blockLoad(meta.file_id, parent.kind, null, null, true, 'branch-' + parent.kind);
             return;
         }
     } else {
@@ -5087,12 +5163,23 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
             legacySourceId = meta.file_id;
             const explicit = await readSessionFile(meta.file_id, { legacy: true });
             if (superseded()) return;
-            if (explicit.kind !== 'file') { _trustedBases.delete(targetFileId); blockLoad(meta.file_id, explicit.kind === 'missing' ? 'conflict' : explicit.kind); return; }
-            payload = explicit.payload;
+            if (explicit.kind === 'missing') {
+                _trustedBases.delete(targetFileId);
+                startFreshOnMissing(meta.file_id, 'legacy-v3-missing');
+                return;
+            }
+            if (explicit.kind !== 'file') {
+                _trustedBases.delete(targetFileId);
+                blockLoad(meta.file_id, explicit.kind, null, null, true, 'legacy-v3-' + explicit.kind);
+                return;
+            }
+            _trustedBases.delete(targetFileId);
+            await autoForkPayload(meta.file_id, explicit.payload, null, 'legacy-v3-auto-fork');
+            return;
         } else {
             payload = meta?.format === 'cleared' ? null : await loadSessionFile(legacyId);
             if (superseded()) return;
-            if (payload === false) { _trustedBases.delete(targetFileId); blockLoad(legacyId, 'unavailable'); return; }
+            if (payload === false) { _trustedBases.delete(targetFileId); blockLoad(legacyId, 'unavailable', null, null, true, 'legacy-unavailable'); return; }
         }
 
         if (!payload && meta?.format !== 'cleared') {
@@ -5110,6 +5197,11 @@ async function initChatBucket({ forceReset = false, expectedStorage = null, allo
             }
         }
         migrated = !!(payload && payload !== false);
+        if (migrated && (!settingsSource || settingsSource.slot !== 'unified')) {
+            _trustedBases.delete(targetFileId);
+            await autoForkPayload(legacySourceId, payload, settingsSource, 'legacy-auto-fork');
+            return;
+        }
         if (migrated && _contradictsIdentity(payload, _owner(ctx), chatId, legacySourceId)) {
             _trustedBases.delete(targetFileId); blockLoad(legacySourceId, 'conflict'); return;
         }
@@ -25956,42 +26048,86 @@ function setGeneratingState(on) {
     }
 }
 
-function showGenerationError(err) {
+function formatGenerationErrorText(err) {
     let errorSummary = err?.message || String(err);
-    let fullError = '';
+    const formatErrorPart = (e) => {
+        if (e instanceof Error) {
+            const header = `${e.name || 'Error'}: ${e.message || String(e)}`;
+            const stack = typeof e.stack === 'string' ? e.stack.trim() : '';
+            if (!stack) return header;
+            const firstLine = stack.split('\n')[0];
+            return stack.startsWith(header) || (e.message && firstLine.includes(e.message))
+                ? stack
+                : `${header}\n${stack}`;
+        }
+        if (typeof e === 'object' && e !== null) {
+            try { return JSON.stringify(e, null, 2); } catch (_) { return String(e); }
+        }
+        return String(e);
+    };
 
+    let fullError = '';
     if (err instanceof Error) {
-        fullError = err.stack || err.message;
-        if (err.cause) {
-            fullError += '\n\n--- CAUSE ---\n' + (err.cause.stack || err.cause.message || JSON.stringify(err.cause, null, 2));
+        fullError = formatErrorPart(err);
+        let cause = err.cause;
+        let depth = 0;
+        while (cause && depth < 5) {
+            fullError += '\n\n--- CAUSE ---\n' + formatErrorPart(cause);
+            cause = cause instanceof Error ? cause.cause : null;
+            depth++;
         }
-    } else if (typeof err === 'object') {
-        try {
-            errorSummary = "API or Network Error";
-            fullError = JSON.stringify(err, null, 2);
-        } catch(e) {
-            fullError = String(err);
-        }
+    } else if (typeof err === 'object' && err !== null) {
+        errorSummary = err.message || err.error?.message || 'API or Network Error';
+        fullError = `${errorSummary}\n${formatErrorPart(err)}`;
     } else {
         fullError = String(err);
     }
 
-    if (window.last_api_error && errorSummary.includes('userStopped') === false) {
+    if (typeof window !== 'undefined' && window.last_api_error && !errorSummary.includes('userStopped')) {
         fullError += '\n\n--- ST LAST API ERROR ---\n' + (typeof window.last_api_error === 'object' ? JSON.stringify(window.last_api_error, null, 2) : String(window.last_api_error));
     }
+
+    return { errorSummary, fullError };
+}
+
+function showGenerationError(err) {
+    const { errorSummary, fullError } = formatGenerationErrorText(err);
+    const copySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const checkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    const dlSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
 
     showCustomDialog({
         type: 'alert',
         title: 'Generation Error',
         htmlMessage: `
-            <div style="color:var(--scp-danger); margin-bottom: 10px; font-weight: 600; font-size: 14px; word-break: break-word; line-height: 1.4;">
-                ${escHtml(errorSummary)}
+            <div class="scp-gen-err-summary">${escHtml(errorSummary)}</div>
+            <div class="scp-gen-err-hint">
+                Copy the technical details below and download the Debug Log to report the issue:
             </div>
-            <div style="font-size: 12px; margin-bottom: 8px; color: var(--scp-text-muted);">
-                Please copy the technical details below and download Debug Log (from settings) to report the issue:
+            <textarea class="scp-gen-err-text" readonly onclick="this.select()">${escHtml(fullError)}</textarea>
+            <div class="scp-gen-err-actions">
+                <button type="button" class="scp-gen-err-btn scp-gen-err-copy">${copySvg}<span>Copy Error</span></button>
+                <button type="button" class="scp-gen-err-btn scp-gen-err-dbg">${dlSvg}<span>Download Debug Log</span></button>
             </div>
-            <textarea style="width:100%; height:160px; background:rgba(0,0,0,0.4); color:var(--scp-text-muted); border:1px solid rgba(255,255,255,0.15); padding:8px; border-radius:6px; font-family:var(--scp-font-mono, monospace); resize:vertical; font-size:11px; white-space:pre; word-wrap:normal; overflow-x:auto;" readonly onclick="this.select()">${escHtml(fullError)}</textarea>
-        `
+        `,
+        onRender(overlay) {
+            const copyBtn = overlay.querySelector('.scp-gen-err-copy');
+            const dbgBtn = overlay.querySelector('.scp-gen-err-dbg');
+            let copyTimer = null;
+            copyBtn?.addEventListener('click', () => {
+                copyText(fullError);
+                copyBtn.classList.add('copied');
+                copyBtn.innerHTML = `${checkSvg}<span>Copied!</span>`;
+                if (copyTimer) clearTimeout(copyTimer);
+                copyTimer = setTimeout(() => {
+                    copyBtn.classList.remove('copied');
+                    copyBtn.innerHTML = `${copySvg}<span>Copy Error</span>`;
+                }, 1500);
+            });
+            dbgBtn?.addEventListener('click', () => {
+                dbgDownload();
+            });
+        },
     });
 }
 
@@ -26153,6 +26289,7 @@ var uiChat = /*#__PURE__*/Object.freeze({
     deleteCurrentSwipe: deleteCurrentSwipe,
     extractToolCallPlaceholders: extractToolCallPlaceholders,
     flushStreamRender: flushStreamRender,
+    formatGenerationErrorText: formatGenerationErrorText,
     getDisplayContent: getDisplayContent,
     getLastAssistantMsgId: getLastAssistantMsgId,
     getPickedChatIndices: getPickedChatIndices,
@@ -28486,6 +28623,61 @@ function resolveVertexAIOverrides(ctx, profile = null, reqBody = null) {
     return overrides;
 }
 
+function resolveMissingModelOverride(ctx, profile = null, reqBody = null) {
+    if (reqBody && typeof reqBody.model === 'string' && reqBody.model.trim()) return {};
+
+    const oaiSettings = ctx?.chatCompletionSettings || ctx?.oai_settings || (typeof window !== 'undefined' ? window.oai_settings : null) || {};
+    const apiMap = profile?.api ? ctx?.CONNECT_API_MAP?.[profile.api] : null;
+
+    if (profile) {
+        const modelExcluded = Array.isArray(profile.exclude) && profile.exclude.includes('model');
+        if (!modelExcluded && typeof profile.model === 'string' && profile.model.trim()) return {};
+        if (profile['custom-connection'] && typeof profile['custom-connection'] === 'object' && !profile['custom-connection'].excluded) {
+            const snapModel = profile['custom-connection']?.settings?.custom_model;
+            if (typeof snapModel === 'string' && snapModel.trim()) return {};
+        }
+        if ((apiMap?.selected && apiMap.selected !== 'openai') || (profile.mode && profile.mode !== 'cc')) {
+            return {};
+        }
+    } else if (!reqBody) {
+        const mainApi = ctx?.mainApi || ctx?.main_api || (typeof window !== 'undefined' && typeof window.main_api === 'string' ? window.main_api : undefined);
+        if (mainApi && mainApi !== 'openai') return {};
+    }
+
+    const source = String(
+        reqBody?.chat_completion_source
+        || apiMap?.source
+        || (profile?.mode === 'cc' ? profile.api : '')
+        || (!apiMap && profile?.api ? profile.api : '')
+        || oaiSettings.chat_completion_source
+        || ''
+    ).trim();
+
+    const normalizeModel = (val) => {
+        const m = typeof val === 'string' ? val.trim() : '';
+        if (!m) return '';
+        if (source === 'openrouter' && m === 'OR_Website') return '';
+        return m;
+    };
+
+    let model = '';
+    if (typeof ctx?.getChatCompletionModel === 'function') {
+        try {
+            model = normalizeModel(ctx.getChatCompletionModel(source ? { ...oaiSettings, chat_completion_source: source } : oaiSettings));
+        } catch (_) {}
+        if (!model && (!source || source === oaiSettings.chat_completion_source)) {
+            try { model = normalizeModel(ctx.getChatCompletionModel()); } catch (_) {}
+        }
+    }
+
+    if (!model && source) {
+        const key = source === 'makersuite' ? 'google_model' : `${source}_model`;
+        model = normalizeModel(oaiSettings[key]);
+    }
+
+    return model ? { model } : {};
+}
+
 async function callGenerate(session, settings, pendingText, onChunk, { onReadmeContext, ...options } = {}) {
     const watch = startStreamIdleWatch();
     let readmeContext = false;
@@ -28746,6 +28938,11 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
                 p.id === settings.connectionProfileId || p.name === settings.connectionProfileId
             );
             if (found) {
+                const apiMap = found.api ? ctx.CONNECT_API_MAP?.[found.api] : null;
+                const isTextCompletion = (found.mode && found.mode !== 'cc') || (apiMap?.selected && apiMap.selected !== 'openai');
+                if (!isTextCompletion && Array.isArray(found.exclude) && found.exclude.includes('model')) {
+                    throw new Error(`Connection profile "${found.name || settings.connectionProfileId}" excludes "Model". Enable "Model" in SillyTavern Connection Manager profile settings and save it.`);
+                }
                 profileId = found.id;
                 useConnectionManager = true;
             } else {
@@ -28768,9 +28965,12 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
     }
 
     const selectedProfile = profileId ? (profiles.find(p => p.id === profileId || p.name === profileId) || null) : null;
+    const allowActiveModelFallback = settings.connectionSource !== 'profile';
     const vertexOverrides = resolveVertexAIOverrides(ctx, selectedProfile, null);
+    const modelOverrides = allowActiveModelFallback ? resolveMissingModelOverride(ctx, selectedProfile, null) : {};
     const requestOverrides = {
         ...vertexOverrides,
+        ...modelOverrides,
         ...(settings.analysisReasoning ? { reasoning_effort: settings.analysisReasoning } : {}),
     };
 
@@ -28797,6 +28997,14 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
                 if (reqBody.custom_prompt_post_processing === '') { delete reqBody.custom_prompt_post_processing; changed = true; }
                 if (reqBody.request_image_resolution === '') { delete reqBody.request_image_resolution; changed = true; }
                 if (reqBody.request_image_aspect_ratio === '') { delete reqBody.request_image_aspect_ratio; changed = true; }
+
+                if (allowActiveModelFallback && reqBody.chat_completion_source && (!reqBody.model || !String(reqBody.model).trim())) {
+                    const fallbackModel = resolveMissingModelOverride(ctx, selectedProfile, reqBody);
+                    if (fallbackModel.model) {
+                        reqBody.model = fallbackModel.model;
+                        changed = true;
+                    }
+                }
 
                 if (reqBody.chat_completion_source === 'vertexai') {
                     const vtx = resolveVertexAIOverrides(ctx, selectedProfile, reqBody);
@@ -29752,6 +29960,7 @@ var api = /*#__PURE__*/Object.freeze({
     isImportedPromptSourceCurrent: isImportedPromptSourceCurrent,
     messageSourceMeta: messageSourceMeta,
     prepareDraft: prepareDraft,
+    resolveMissingModelOverride: resolveMissingModelOverride,
     resolveVertexAIOverrides: resolveVertexAIOverrides,
     runContinue: runContinue,
     runGenerate: runGenerate,
@@ -31733,7 +31942,9 @@ function refreshSessionDropdown() {
     listEl.innerHTML = '';
 
     if (!bucket.sessions.length) {
-        listEl.innerHTML = `<div class="scp-sess-empty-label">No sessions — create one below</div>`;
+        listEl.innerHTML = !isActiveSessionReady()
+            ? `<div class="scp-sess-empty-label">Session storage needs attention — open Session files</div>`
+            : `<div class="scp-sess-empty-label">No sessions — create one below</div>`;
     } else {
         for (const sess of sortSessions(bucket.sessions)) {
             const item = document.createElement('div');
@@ -31899,6 +32110,15 @@ function attachWindowListeners() {
     });
 
     document.getElementById('scp-new-sess-btn')?.addEventListener('click', async () => {
+        if (!isActiveSessionReady()) {
+            const ctx = SillyTavern.getContext();
+            const activeChatId = (typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : null) || ctx.chatId;
+            if (activeChatId && activeChatId !== 'default') {
+                toastr.warning('Session storage needs attention before creating a new session. Opening Session files…', EXT_DISPLAY);
+                Promise.resolve().then(function () { return uiPromptManager; }).then(m => m.openSessionStorageModal?.());
+                return;
+            }
+        }
         const bucket = getChatBucket();
         const activeSess = bucket.sessions.find(s => s.id === bucket.activeSessionId);
         if (activeSess && activeSess.isTemporary) {
@@ -35616,18 +35836,20 @@ function buildStorageRecoveryRow() {
             await refreshCommittedBinding(result);
         else if (current()) refreshSessionStorage();
     }));
-    if (recovery.status === 'load-conflict') row.append(button(recovery.deletedConfirmed ? 'Start fresh after confirmed deletion' : 'Forget missing link and start fresh', async () => {
+    if (loadFailure && recovery.status !== 'load-capacity') row.append(button(recovery.deletedConfirmed ? 'Start fresh after confirmed deletion' : 'Detach link and start fresh', async () => {
         if (!current()) return;
-        const ok = await showCustomDialog({ type: 'confirm', title: recovery.deletedConfirmed ? 'Start a fresh session?' : 'Forget missing session link?',
-            message: recovery.deletedConfirmed ? 'The old file was deleted. Export the RAM-only draft first if needed, then start a fresh session?' : 'Check that the linked file is still missing and start a fresh session? The link save is not confirmed by the host.' });
+        const ok = await showCustomDialog({ type: 'confirm', title: recovery.deletedConfirmed ? 'Start a fresh session?' : 'Detach link and start fresh?',
+            message: recovery.deletedConfirmed
+                ? 'The old file was deleted. Export the RAM-only draft first if needed, then start a fresh session?'
+                : 'Unlink the old session file from this chat and start a fresh empty session? Any existing file on disk is kept and will NOT be deleted.' });
         if (!ok || !current()) return;
-        const result = await forgetMissingSessionLink(fileId);
+        const result = await forgetMissingSessionLink(fileId, { forceDetach: true });
         if ((result.status === 'cleared' || result.status === 'cleared-unconfirmed') && sameChatOwner()) {
             const expected = getSessionActivationToken();
             await refreshView(() => sameChatOwner() && getSessionActivationToken() === expected && getCurrentSessionFileId() === result.fileId);
         }
         else if (result.status === 'archive-full' && sameChatOwner() && current()) note.textContent = 'The recovery archive is full. Export or explicitly abandon an older archived draft, then retry Start fresh. This chat remains linked and write-blocked.';
-        else if (sameChatOwner() && current()) note.textContent = 'The file could not be confirmed missing. Its link was preserved.';
+        else if (sameChatOwner() && current()) note.textContent = 'Could not detach the link because the chat state changed. Please retry.';
     }));
     row.append(button('Export session recovery draft', async () => {
         if (!current()) return;

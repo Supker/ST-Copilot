@@ -111,18 +111,20 @@ export function buildStorageRecoveryRow() {
             await refreshCommittedBinding(result);
         else if (current()) refreshSessionStorage();
     }));
-    if (recovery.status === 'load-conflict') row.append(button(recovery.deletedConfirmed ? 'Start fresh after confirmed deletion' : 'Forget missing link and start fresh', async () => {
+    if (loadFailure && recovery.status !== 'load-capacity') row.append(button(recovery.deletedConfirmed ? 'Start fresh after confirmed deletion' : 'Detach link and start fresh', async () => {
         if (!current()) return;
-        const ok = await showCustomDialog({ type: 'confirm', title: recovery.deletedConfirmed ? 'Start a fresh session?' : 'Forget missing session link?',
-            message: recovery.deletedConfirmed ? 'The old file was deleted. Export the RAM-only draft first if needed, then start a fresh session?' : 'Check that the linked file is still missing and start a fresh session? The link save is not confirmed by the host.' });
+        const ok = await showCustomDialog({ type: 'confirm', title: recovery.deletedConfirmed ? 'Start a fresh session?' : 'Detach link and start fresh?',
+            message: recovery.deletedConfirmed
+                ? 'The old file was deleted. Export the RAM-only draft first if needed, then start a fresh session?'
+                : 'Unlink the old session file from this chat and start a fresh empty session? Any existing file on disk is kept and will NOT be deleted.' });
         if (!ok || !current()) return;
-        const result = await forgetMissingSessionLink(fileId);
+        const result = await forgetMissingSessionLink(fileId, { forceDetach: true });
         if ((result.status === 'cleared' || result.status === 'cleared-unconfirmed') && sameChatOwner()) {
             const expected = getSessionActivationToken();
             await refreshView(() => sameChatOwner() && getSessionActivationToken() === expected && getCurrentSessionFileId() === result.fileId);
         }
         else if (result.status === 'archive-full' && sameChatOwner() && current()) note.textContent = 'The recovery archive is full. Export or explicitly abandon an older archived draft, then retry Start fresh. This chat remains linked and write-blocked.';
-        else if (sameChatOwner() && current()) note.textContent = 'The file could not be confirmed missing. Its link was preserved.';
+        else if (sameChatOwner() && current()) note.textContent = 'Could not detach the link because the chat state changed. Please retry.';
     }));
     row.append(button('Export session recovery draft', async () => {
         if (!current()) return;

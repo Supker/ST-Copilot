@@ -874,6 +874,61 @@ export function resolveVertexAIOverrides(ctx, profile = null, reqBody = null) {
     return overrides;
 }
 
+export function resolveMissingModelOverride(ctx, profile = null, reqBody = null) {
+    if (reqBody && typeof reqBody.model === 'string' && reqBody.model.trim()) return {};
+
+    const oaiSettings = ctx?.chatCompletionSettings || ctx?.oai_settings || (typeof window !== 'undefined' ? window.oai_settings : null) || {};
+    const apiMap = profile?.api ? ctx?.CONNECT_API_MAP?.[profile.api] : null;
+
+    if (profile) {
+        const modelExcluded = Array.isArray(profile.exclude) && profile.exclude.includes('model');
+        if (!modelExcluded && typeof profile.model === 'string' && profile.model.trim()) return {};
+        if (profile['custom-connection'] && typeof profile['custom-connection'] === 'object' && !profile['custom-connection'].excluded) {
+            const snapModel = profile['custom-connection']?.settings?.custom_model;
+            if (typeof snapModel === 'string' && snapModel.trim()) return {};
+        }
+        if ((apiMap?.selected && apiMap.selected !== 'openai') || (profile.mode && profile.mode !== 'cc')) {
+            return {};
+        }
+    } else if (!reqBody) {
+        const mainApi = ctx?.mainApi || ctx?.main_api || (typeof window !== 'undefined' && typeof window.main_api === 'string' ? window.main_api : undefined);
+        if (mainApi && mainApi !== 'openai') return {};
+    }
+
+    const source = String(
+        reqBody?.chat_completion_source
+        || apiMap?.source
+        || (profile?.mode === 'cc' ? profile.api : '')
+        || (!apiMap && profile?.api ? profile.api : '')
+        || oaiSettings.chat_completion_source
+        || ''
+    ).trim();
+
+    const normalizeModel = (val) => {
+        const m = typeof val === 'string' ? val.trim() : '';
+        if (!m) return '';
+        if (source === 'openrouter' && m === 'OR_Website') return '';
+        return m;
+    };
+
+    let model = '';
+    if (typeof ctx?.getChatCompletionModel === 'function') {
+        try {
+            model = normalizeModel(ctx.getChatCompletionModel(source ? { ...oaiSettings, chat_completion_source: source } : oaiSettings));
+        } catch (_) {}
+        if (!model && (!source || source === oaiSettings.chat_completion_source)) {
+            try { model = normalizeModel(ctx.getChatCompletionModel()); } catch (_) {}
+        }
+    }
+
+    if (!model && source) {
+        const key = source === 'makersuite' ? 'google_model' : `${source}_model`;
+        model = normalizeModel(oaiSettings[key]);
+    }
+
+    return model ? { model } : {};
+}
+
 export async function callGenerate(session, settings, pendingText, onChunk, { onReadmeContext, ...options } = {}) {
     const watch = startStreamIdleWatch();
     let readmeContext = false;
@@ -1134,6 +1189,11 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
                 p.id === settings.connectionProfileId || p.name === settings.connectionProfileId
             );
             if (found) {
+                const apiMap = found.api ? ctx.CONNECT_API_MAP?.[found.api] : null;
+                const isTextCompletion = (found.mode && found.mode !== 'cc') || (apiMap?.selected && apiMap.selected !== 'openai');
+                if (!isTextCompletion && Array.isArray(found.exclude) && found.exclude.includes('model')) {
+                    throw new Error(`Connection profile "${found.name || settings.connectionProfileId}" excludes "Model". Enable "Model" in SillyTavern Connection Manager profile settings and save it.`);
+                }
                 profileId = found.id;
                 useConnectionManager = true;
             } else {
@@ -1156,9 +1216,12 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
     }
 
     const selectedProfile = profileId ? (profiles.find(p => p.id === profileId || p.name === profileId) || null) : null;
+    const allowActiveModelFallback = settings.connectionSource !== 'profile';
     const vertexOverrides = resolveVertexAIOverrides(ctx, selectedProfile, null);
+    const modelOverrides = allowActiveModelFallback ? resolveMissingModelOverride(ctx, selectedProfile, null) : {};
     const requestOverrides = {
         ...vertexOverrides,
+        ...modelOverrides,
         ...(settings.analysisReasoning ? { reasoning_effort: settings.analysisReasoning } : {}),
     };
 
@@ -1185,6 +1248,14 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
                 if (reqBody.custom_prompt_post_processing === '') { delete reqBody.custom_prompt_post_processing; changed = true; }
                 if (reqBody.request_image_resolution === '') { delete reqBody.request_image_resolution; changed = true; }
                 if (reqBody.request_image_aspect_ratio === '') { delete reqBody.request_image_aspect_ratio; changed = true; }
+
+                if (allowActiveModelFallback && reqBody.chat_completion_source && (!reqBody.model || !String(reqBody.model).trim())) {
+                    const fallbackModel = resolveMissingModelOverride(ctx, selectedProfile, reqBody);
+                    if (fallbackModel.model) {
+                        reqBody.model = fallbackModel.model;
+                        changed = true;
+                    }
+                }
 
                 if (reqBody.chat_completion_source === 'vertexai') {
                     const vtx = resolveVertexAIOverrides(ctx, selectedProfile, reqBody);

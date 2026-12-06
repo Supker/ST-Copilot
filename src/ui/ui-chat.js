@@ -9,7 +9,7 @@ import { captureNativePromptRequest, bindNativePromptReply, stripNativePromptBlo
 import { I, EXT_DISPLAY, THEME_PRESETS, WIN_ID, DEFAULT_SYSTEM_PROMPT } from '../constants.js';
 import { state } from '../state.js';
 import { getSettings, saveSettings, getCurrentSession, saveSessionsToMetadata, addMessage, deleteMsg, truncateAfter, truncateFrom, expandMacros, getEffectiveSettings, getBindingKey, initChatBucket, isMessageStarred, toggleStarMessage, isBucketForCurrentChat, getSessionActivationToken, getChangeJournal, prepareChangeProposalEvent, transitionChangeProposalEvent, rejectPromptProposalFromJournal, isPromptProposalWriteInProgress, releaseChangeProposalOperation, beginChangeProposalUndo, finishChangeProposalUndo, isChangeProposalOperationLive, isChangeProposalOperationClaimed, captureChangeTargetGuard, getAcknowledgedChangeJournal, getAcknowledgedPromptProposalEvents, isValidCharacterUndoData, isValidNativePromptUndoData, isValidPromptUndoEvent } from '../session.js';
-import { _dbgAdd } from '../utils/util-debug.js';
+import { _dbgAdd, dbgDownload } from '../utils/util-debug.js';
 import { escHtml, autoResize, showCustomDialog, copyText } from '../utils/util-dom.js';
 import { getCharInfo } from '../utils/util-st.js';
 import { applyRegexIfEnabled } from '../integrations/integ-regex.js';
@@ -2621,42 +2621,86 @@ export function setGeneratingState(on) {
     }
 }
 
-export function showGenerationError(err) {
+export function formatGenerationErrorText(err) {
     let errorSummary = err?.message || String(err);
-    let fullError = '';
+    const formatErrorPart = (e) => {
+        if (e instanceof Error) {
+            const header = `${e.name || 'Error'}: ${e.message || String(e)}`;
+            const stack = typeof e.stack === 'string' ? e.stack.trim() : '';
+            if (!stack) return header;
+            const firstLine = stack.split('\n')[0];
+            return stack.startsWith(header) || (e.message && firstLine.includes(e.message))
+                ? stack
+                : `${header}\n${stack}`;
+        }
+        if (typeof e === 'object' && e !== null) {
+            try { return JSON.stringify(e, null, 2); } catch (_) { return String(e); }
+        }
+        return String(e);
+    };
 
+    let fullError = '';
     if (err instanceof Error) {
-        fullError = err.stack || err.message;
-        if (err.cause) {
-            fullError += '\n\n--- CAUSE ---\n' + (err.cause.stack || err.cause.message || JSON.stringify(err.cause, null, 2));
+        fullError = formatErrorPart(err);
+        let cause = err.cause;
+        let depth = 0;
+        while (cause && depth < 5) {
+            fullError += '\n\n--- CAUSE ---\n' + formatErrorPart(cause);
+            cause = cause instanceof Error ? cause.cause : null;
+            depth++;
         }
-    } else if (typeof err === 'object') {
-        try {
-            errorSummary = "API or Network Error";
-            fullError = JSON.stringify(err, null, 2);
-        } catch(e) {
-            fullError = String(err);
-        }
+    } else if (typeof err === 'object' && err !== null) {
+        errorSummary = err.message || err.error?.message || 'API or Network Error';
+        fullError = `${errorSummary}\n${formatErrorPart(err)}`;
     } else {
         fullError = String(err);
     }
 
-    if (window.last_api_error && errorSummary.includes('userStopped') === false) {
+    if (typeof window !== 'undefined' && window.last_api_error && !errorSummary.includes('userStopped')) {
         fullError += '\n\n--- ST LAST API ERROR ---\n' + (typeof window.last_api_error === 'object' ? JSON.stringify(window.last_api_error, null, 2) : String(window.last_api_error));
     }
+
+    return { errorSummary, fullError };
+}
+
+export function showGenerationError(err) {
+    const { errorSummary, fullError } = formatGenerationErrorText(err);
+    const copySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    const checkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    const dlSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
 
     showCustomDialog({
         type: 'alert',
         title: 'Generation Error',
         htmlMessage: `
-            <div style="color:var(--scp-danger); margin-bottom: 10px; font-weight: 600; font-size: 14px; word-break: break-word; line-height: 1.4;">
-                ${escHtml(errorSummary)}
+            <div class="scp-gen-err-summary">${escHtml(errorSummary)}</div>
+            <div class="scp-gen-err-hint">
+                Copy the technical details below and download the Debug Log to report the issue:
             </div>
-            <div style="font-size: 12px; margin-bottom: 8px; color: var(--scp-text-muted);">
-                Please copy the technical details below and download Debug Log (from settings) to report the issue:
+            <textarea class="scp-gen-err-text" readonly onclick="this.select()">${escHtml(fullError)}</textarea>
+            <div class="scp-gen-err-actions">
+                <button type="button" class="scp-gen-err-btn scp-gen-err-copy">${copySvg}<span>Copy Error</span></button>
+                <button type="button" class="scp-gen-err-btn scp-gen-err-dbg">${dlSvg}<span>Download Debug Log</span></button>
             </div>
-            <textarea style="width:100%; height:160px; background:rgba(0,0,0,0.4); color:var(--scp-text-muted); border:1px solid rgba(255,255,255,0.15); padding:8px; border-radius:6px; font-family:var(--scp-font-mono, monospace); resize:vertical; font-size:11px; white-space:pre; word-wrap:normal; overflow-x:auto;" readonly onclick="this.select()">${escHtml(fullError)}</textarea>
-        `
+        `,
+        onRender(overlay) {
+            const copyBtn = overlay.querySelector('.scp-gen-err-copy');
+            const dbgBtn = overlay.querySelector('.scp-gen-err-dbg');
+            let copyTimer = null;
+            copyBtn?.addEventListener('click', () => {
+                copyText(fullError);
+                copyBtn.classList.add('copied');
+                copyBtn.innerHTML = `${checkSvg}<span>Copied!</span>`;
+                if (copyTimer) clearTimeout(copyTimer);
+                copyTimer = setTimeout(() => {
+                    copyBtn.classList.remove('copied');
+                    copyBtn.innerHTML = `${copySvg}<span>Copy Error</span>`;
+                }, 1500);
+            });
+            dbgBtn?.addEventListener('click', () => {
+                dbgDownload();
+            });
+        },
     });
 }
 

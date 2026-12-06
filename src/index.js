@@ -77,7 +77,9 @@ export function refreshSessionDropdown() {
     listEl.innerHTML = '';
 
     if (!bucket.sessions.length) {
-        listEl.innerHTML = `<div class="scp-sess-empty-label">No sessions — create one below</div>`;
+        listEl.innerHTML = !isActiveSessionReady()
+            ? `<div class="scp-sess-empty-label">Session storage needs attention — open Session files</div>`
+            : `<div class="scp-sess-empty-label">No sessions — create one below</div>`;
     } else {
         for (const sess of sortSessions(bucket.sessions)) {
             const item = document.createElement('div');
@@ -243,6 +245,15 @@ function attachWindowListeners() {
     });
 
     document.getElementById('scp-new-sess-btn')?.addEventListener('click', async () => {
+        if (!isActiveSessionReady()) {
+            const ctx = SillyTavern.getContext();
+            const activeChatId = (typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : null) || ctx.chatId;
+            if (activeChatId && activeChatId !== 'default') {
+                toastr.warning('Session storage needs attention before creating a new session. Opening Session files…', EXT_DISPLAY);
+                import('./ui/ui-prompt-manager.js').then(m => m.openSessionStorageModal?.());
+                return;
+            }
+        }
         const bucket = getChatBucket();
         const activeSess = bucket.sessions.find(s => s.id === bucket.activeSessionId);
         if (activeSess && activeSess.isTemporary) {
