@@ -2,6 +2,13 @@ import { EXT_DISPLAY, CHAT_EDIT_FORMAT_BLOCK, DEFAULT_CHAT_EDIT_DIRECTIVE } from
 import { getSettings, getCurrentSession, addMessage, captureChangeTargetGuard, getChatStorageIdentity, prepareChangeProposalEvent, expandReadOnlyPromptMacros } from '../session.js';
 import { applySearchReplaceToField, applyBulkReplacement, _repairJSON } from '../utils/util-text.js';
 import { escHtml } from '../utils/util-dom.js';
+import { ST_Host } from '../index.js';
+
+function assertChatReady() {
+    if (ST_Host?.chatLoadFailed || ST_Host?.isChatLoading) {
+        throw new Error('Wait for the chat to finish loading before editing it.');
+    }
+}
 
 /** Absolute indices of the last `depth` messages (never negative, never past the start). */
 export function _lastIndices(total, depth) {
@@ -158,7 +165,7 @@ export function _sanitizeChatChanges(changes) {
 
         if (c.action === 'add') {
             if (!c.role) c.role = 'assistant';
-            if (c.msg_index === undefined) c.msg_index = 99999;
+            if (c.msg_index !== undefined && c.msg_index !== null && !Number.isInteger(c.msg_index)) delete c.msg_index;
         } else if (c.action === 'bulk_replace' || c.action === 'hide' || c.action === 'unhide') {
             if (c.action === 'bulk_replace' && (!Array.isArray(c.replacements) || (!Array.isArray(c.msg_range) && !Array.isArray(c.msg_indices)))) continue;
             if (c.action === 'bulk_replace') {
@@ -371,16 +378,44 @@ export function insertChatChangesBeforeOpenTail(text, block) {
 export function _resolveStMsgByIndexOrId(change) {
     const ctx = SillyTavern.getContext();
     const msgs = ctx.chat || [];
-    if (typeof change.msg_index === 'number') {
+    if (typeof change.msg_index === 'number' && Number.isInteger(change.msg_index)) {
         if (change.msg_index >= 0 && change.msg_index < msgs.length) {
             return { idx: change.msg_index, msg: msgs[change.msg_index] };
         }
     }
+    if (change.msg_id !== undefined && change.msg_id !== null && change.msg_id !== '') {
+        const raw = String(change.msg_id).trim();
+        const numMatch = raw.match(/^#?(\d+)$/);
+        if (numMatch) {
+            const idx = Number(numMatch[1]);
+            if (idx >= 0 && idx < msgs.length) return { idx, msg: msgs[idx] };
+        }
+        const byDate = msgs.findIndex(m => m && m.send_date !== undefined && String(m.send_date) === raw);
+        if (byDate >= 0) return { idx: byDate, msg: msgs[byDate] };
+    }
     return null;
+}
+
+async function saveEditedMessage(ctx, index, message, content) {
+    const previous = message.mes;
+    const swipe = message.swipe_id;
+    const alternatives = message.swipes;
+    const syncSwipe = Array.isArray(alternatives) && Number.isInteger(swipe) && swipe >= 0 && swipe < alternatives.length;
+    const previousSwipe = syncSwipe ? alternatives[swipe] : undefined;
+    message.mes = content;
+    if (syncSwipe) alternatives[swipe] = content;
+    try {
+        await _saveChatMessage(ctx, index, message);
+    } catch (error) {
+        if (message.mes === content) message.mes = previous;
+        if (syncSwipe && alternatives[swipe] === content) alternatives[swipe] = previousSwipe;
+        throw error;
+    }
 }
 
 export async function _saveChatMessage(ctx, idx, msg) {
     try {
+        assertChatReady();
         if (typeof ctx.saveChat === 'function') await ctx.saveChat();
         else if (typeof window.saveChat === 'function') await window.saveChat();
         else throw new Error('Chat save API is unavailable.');
@@ -394,6 +429,7 @@ export async function _saveChatMessage(ctx, idx, msg) {
 }
 
 export async function _saveChatAfterDelete(ctx) {
+    assertChatReady();
     if (typeof ctx.saveChat === 'function') await ctx.saveChat();
     else if (typeof window.saveChat === 'function') await window.saveChat();
     else throw new Error('Chat save API is unavailable.');
@@ -417,7 +453,7 @@ export function captureChatChangePreview(change, msgs) {
 }
 
 /** Re-evaluate bulk/regex targets against the live chat immediately before applying. */
-export function validateLiveBulkChatChange(change, msgs = SillyTavern.getContext().chat || []) {
+export function validateLiveBulkChatChange(change, msgs = SillyTavern.getContext().chat || [], matches = []) {
     if (change?.previewInvalid || (change?.previewSnapshot !== undefined && !isValidChatPreviewSnapshot(change.previewSnapshot))) return { valid: false, affected: 0, reason: 'The saved preview is invalid. This proposal is read-only; request a new proposal.' };
     if (!['bulk_replace', 'regex'].includes(change?.action)) return { valid: true, affected: null };
     if (change.previewTargets && change.previewTargets.some(target => msgs[target.index] !== target.message || msgs[target.index]?.mes !== target.content)) return { valid: false, affected: 0, reason: 'The previewed message identity or content changed.' };
@@ -430,7 +466,6 @@ export function validateLiveBulkChatChange(change, msgs = SillyTavern.getContext
         for (let i = Math.max(0, start); i <= Math.min(msgs.length - 1, end); i++) indices.push(i);
     }
     if (change.previewSnapshot && (change.previewSnapshot.length !== indices.length || change.previewSnapshot.some(target => !indices.includes(target.index) || chatPreviewIdentity(msgs[target.index]) !== target.identity))) return { valid: false, affected: 0, reason: 'The persisted preview target changed. Review a new proposal.' };
-    let affected = 0;
     for (const i of indices) {
         const content = msgs[i]?.mes || '';
         if (change.action === 'bulk_replace') {
@@ -438,26 +473,29 @@ export function validateLiveBulkChatChange(change, msgs = SillyTavern.getContext
                 const needle = r.search || r.anchor;
                 const outcome = needle && applyBulkReplacement(content, needle, r.replace || '');
                 return outcome?.matched && outcome.result !== content;
-            })) affected++;
+            })) matches.push(i);
         } else {
             try {
                 const m = (change.regex || '').match(/^\/([\s\S]+)\/([a-z]*)$/i);
                 const re = m ? new RegExp(m[1], m[2]) : new RegExp(change.regex, 'g');
                 re.lastIndex = 0;
-                if (content.replace(re, change.replace || '') !== content) affected++;
+                if (content.replace(re, change.replace || '') !== content) matches.push(i);
             } catch (_) { return { valid: false, affected: 0, reason: 'The regex is invalid.' }; }
         }
     }
+    const affected = matches.length;
     return { valid: affected > 0, affected, reason: affected ? '' : 'No live messages match this proposal.' };
 }
 
 export function _refreshSTChatDOM(ctx) {
     try {
-        const es = ctx.eventSource || window.eventSource;
-        const et = ctx.event_types || window.event_types;
-        if (es && et?.CHAT_CHANGED) es.emit(et.CHAT_CHANGED);
         if (typeof window.printMessages === 'function') window.printMessages();
         else if (typeof ctx.printMessages === 'function') ctx.printMessages();
+        else {
+            const es = ctx.eventSource || window.eventSource;
+            const et = ctx.event_types || window.event_types;
+            if (es && et?.CHAT_CHANGED) es.emit(et.CHAT_CHANGED);
+        }
     } catch(_) {}
 }
 
@@ -489,7 +527,33 @@ export async function logChatEditHistory(changes, statusStr, afterMsgId = null) 
     } catch(_) {}
 }
 
-export async function applyChatChanges(changes, afterMsgId = null, { deferReport = false, journaled = false } = {}) {
+// Keep only the selected messages. Structural edits also need the original
+// order to match, but never need a second stored copy of the entire chat.
+function chatSelection(change, messages) {
+    if (change.action === 'add') return [];
+    if (['bulk_replace', 'regex'].includes(change.action)) {
+        const indices = [];
+        validateLiveBulkChatChange(change, messages, indices);
+        return indices;
+    }
+    if (change.msg_indices?.length) return change.msg_indices.filter(i => messages[i]);
+    if (!change.msg_range && Number.isInteger(change.msg_index)) return messages[change.msg_index] ? [change.msg_index] : [];
+    if (!['hide', 'unhide'].includes(change.action)) return [];
+    const [start, end] = change.msg_range || [0, messages.length - 1];
+    return messages.flatMap((_, i) => i >= start && i <= end ? [i] : []);
+}
+
+const chatFingerprint = messages => fingerprintChatPreviewIdentity(JSON.stringify(messages));
+
+function selectedSnapshot(ctx, indices, structural) {
+    return {
+        indices, messages: structuredClone(indices.map(i => ctx.chat[i])),
+        name: ctx.chatMetadata?.name ?? null,
+        ...(structural ? { fingerprint: chatFingerprint(ctx.chat) } : {}),
+    };
+}
+
+export async function applyChatChanges(changes, afterMsgId = null, { deferReport = false, journaled = false, onHostWriteStart = null } = {}) {
     if (journaled && changes.some(change => change.action === 'rename_chat')) {
         const error = new Error('Chat rename proposals cannot preserve the session binding. Rename the chat in SillyTavern. No chat write was attempted.');
         error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error;
@@ -499,19 +563,32 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
     if (!msgs) { toastr.error('[ChatEdit] No active chat.', EXT_DISPLAY); return []; }
     const successLog = [];
     const current = captureChangeTargetGuard();
-    const assertCurrent = () => { if (!current()) throw new Error('The active chat changed. Remaining targets were left untouched.'); };
+    const assertCurrent = () => { assertChatReady(); if (!current()) throw new Error('The active chat changed. Remaining targets were left untouched.'); };
+    let hostWriteNotified = false;
+    const markHostWrite = (wp) => {
+        if (!hostWriteNotified) {
+            hostWriteNotified = true;
+            onHostWriteStart?.();
+        }
+        wp.attempted = true;
+    };
 
     for (const change of changes) {
         let writeProgress = { attempted: false, persisted: 0 };
-        let undoData;
+        let undoData, targets;
+        const structural = ['delete', 'add'].includes(change.action);
         if (journaled) {
-            undoData = { identity: JSON.parse(getChatStorageIdentity()).slice(0, 3), before: readChatJournalValue(), after: null };
+            const indices = chatSelection(change, msgs);
+            targets = indices.map(i => msgs[i]);
+            undoData = { identity: JSON.parse(getChatStorageIdentity()).slice(0, 3),
+                before: selectedSnapshot(ctx, indices, structural), after: null };
             if (!await prepareChangeProposalEvent(getCurrentSession(), change.proposalId, {
                 undoData, reversible: true, reason: '', applyPending: true, operationOwner: change,
             })) throw new Error('The local chat snapshot could not be saved.');
         }
         try {
             assertCurrent();
+            if (undoData && !chatJournalMatches(undoData, undoData.before)) throw new Error('The chat changed during preparation.');
             const validation = validateLiveBulkChatChange(change, msgs);
             if (!validation.valid) throw new Error(validation.reason);
             if (change.action === 'rename_chat') {
@@ -570,7 +647,7 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                         startIdx = change.msg_index; endIdx = change.msg_index;
                     }
                     assertCurrent();
-                    writeProgress.attempted = true;
+                    markHostWrite(writeProgress);
                     await ctx.executeSlashCommandsWithOptions(`${cmd} ${startIdx}-${endIdx}`);
                     writeProgress.persisted++;
                     assertCurrent();
@@ -582,12 +659,31 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
             if (change.action === 'add') {
                 const isSys = change.role === 'system';
                 const isUser = change.role === 'user';
+                let assistantName = ctx.name2 || 'Character';
+                let forceAvatar;
+                if (!isSys && !isUser) {
+                    if (ctx.groupId && Array.isArray(ctx.groups)) {
+                        const group = ctx.groups.find(g => String(g.id) === String(ctx.groupId));
+                        const members = (group?.members || []).map(av => (ctx.characters || []).find(c => c?.avatar === av)).filter(Boolean);
+                        const named = change.name ? members.find(c => c.name === change.name) : null;
+                        const picked = named || members[0];
+                        if (picked) { assistantName = picked.name || assistantName; forceAvatar = picked.avatar; }
+                        else if (change.name) assistantName = change.name;
+                    } else if (change.name && !ctx.name2) {
+                        assistantName = change.name;
+                    }
+                }
+                const text = change.content || '';
                 const newMsg = {
-                    name: isSys ? 'System' : (isUser ? (ctx.name1 || 'User') : (ctx.name2 || 'Character')),
+                    name: isSys ? 'System' : (isUser ? (ctx.name1 || 'User') : assistantName),
                     is_user: isUser,
                     is_system: isSys,
                     send_date: Date.now(),
-                    mes: change.content || '',
+                    mes: text,
+                    swipes: [text],
+                    swipe_id: 0,
+                    swipe_info: [{}],
+                    ...(forceAvatar ? { force_avatar: forceAvatar } : {}),
                     extra: {}
                 };
                 let insertIdx = msgs.length;
@@ -597,7 +693,7 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                 assertCurrent();
                 msgs.splice(insertIdx, 0, newMsg);
                 assertCurrent();
-                writeProgress.attempted = true;
+                markHostWrite(writeProgress);
                 try { await _saveChatAfterDelete(ctx); }
                 catch (error) { const ownIndex = msgs.indexOf(newMsg); if (ownIndex >= 0) msgs.splice(ownIndex, 1); throw error; }
                 writeProgress.persisted++;
@@ -652,10 +748,8 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                         const previousContent = msg.mes;
                         if (content === previousContent) continue;
                         assertCurrent();
-                        msg.mes = content;
-                        writeProgress.attempted = true;
-                        try { await _saveChatMessage(ctx, i, msg); }
-                        catch (error) { if (msg.mes === content) msg.mes = previousContent; throw error; }
+                        markHostWrite(writeProgress);
+                        await saveEditedMessage(ctx, i, msg, content);
                         assertCurrent();
                         affected++;
                         writeProgress.persisted++;
@@ -685,7 +779,7 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                         assertCurrent();
                         msgs.splice(idx, 1);
                         const afterDelete = [...msgs];
-                        writeProgress.attempted = true;
+                        markHostWrite(writeProgress);
                         try { await _saveChatAfterDelete(ctx); }
                         catch (error) { if (msgs.length === afterDelete.length && msgs.every((item, i) => item === afterDelete[i])) msgs.splice(idx, 0, msg); throw error; }
                         writeProgress.persisted++;
@@ -711,10 +805,8 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                     const previousContent = msg.mes;
                     if (content === previousContent) continue;
                     assertCurrent();
-                    msg.mes = content;
-                    writeProgress.attempted = true;
-                    try { await _saveChatMessage(ctx, idx, msg); }
-                    catch (error) { if (msg.mes === content) msg.mes = previousContent; throw error; }
+                    markHostWrite(writeProgress);
+                    await saveEditedMessage(ctx, idx, msg, content);
                     writeProgress.persisted++;
                     assertCurrent();
                 }
@@ -736,7 +828,7 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
                 msgs.splice(idx, 1);
                 const afterDelete = [...msgs];
                 assertCurrent();
-                writeProgress.attempted = true;
+                markHostWrite(writeProgress);
                 try { await _saveChatAfterDelete(ctx); }
                 catch (error) { if (msgs.length === afterDelete.length && msgs.every((item, i) => item === afterDelete[i])) msgs.splice(idx, 0, original); throw error; }
                 writeProgress.persisted++;
@@ -767,11 +859,8 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
             const previousContent = msg.mes;
             if (content === previousContent) continue;
             assertCurrent();
-            msg.mes = content;
-            assertCurrent();
-            writeProgress.attempted = true;
-            try { await _saveChatMessage(ctx, idx, msg); }
-            catch (error) { if (msg.mes === content) msg.mes = previousContent; throw error; }
+            markHostWrite(writeProgress);
+            await saveEditedMessage(ctx, idx, msg, content);
             writeProgress.persisted++;
             assertCurrent();
             successLog.push(change);
@@ -783,7 +872,26 @@ export async function applyChatChanges(changes, afterMsgId = null, { deferReport
             } else toastr.error(`[ChatEdit] Failed on change: ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
         } finally {
             if (undoData && current()) {
-                undoData.after = readChatJournalValue();
+                const before = undoData.before;
+                if (structural) {
+                    const adding = change.action === 'add';
+                    const removed = before.indices.flatMap((i, n) => msgs.includes(targets[n]) ? [] : [n]);
+                    const index = Number.isInteger(change.msg_index) && change.msg_index >= 0 ? Math.min(change.msg_index, msgs.length - 1) : msgs.length - 1;
+                    undoData = { ...undoData,
+                        before: { ...before, indices: removed.map(n => before.indices[n]), messages: removed.map(n => before.messages[n]) },
+                        after: selectedSnapshot(ctx, adding && writeProgress.persisted ? [index] : [], true) };
+                } else {
+                    // An uncertain request may have reached SillyTavern even if
+                    // its in-memory mutation was rolled back. Keep the evidence.
+                    const uncertain = writeProgress.attempted && !writeProgress.persisted;
+                    const changed = before.indices.flatMap((i, n) => {
+                        if (msgs[i] !== targets[n]) return [];
+                        return uncertain || JSON.stringify(msgs[i]) !== JSON.stringify(before.messages[n]) ? [n] : [];
+                    });
+                    const indices = changed.map(n => before.indices[n]);
+                    undoData = { ...undoData, before: { ...before, indices, messages: changed.map(n => before.messages[n]) },
+                        after: selectedSnapshot(ctx, indices, false) };
+                }
                 if (!await prepareChangeProposalEvent(getCurrentSession(), change.proposalId, { undoData, reversible: JSON.stringify(undoData.before) !== JSON.stringify(undoData.after), reason: '', operationOwner: change })) {
                     throw new Error('The local chat outcome could not be saved. Open Change Journal before retrying.');
                 }
@@ -811,12 +919,20 @@ function chatJournalDelta(data) {
     if (!Array.isArray(data?.before?.messages) || !Array.isArray(data?.after?.messages) || data.before.messages.length !== data.after.messages.length) return null;
     return data.before.messages.flatMap((before, index) => {
         const after = data.after.messages[index];
-        return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ before, after }];
+        return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ before, after, index: data.before.indices?.[index] }];
     });
 }
 
 function chatJournalMatches(data, value) {
     if (!data || JSON.stringify(data.identity) !== JSON.stringify(JSON.parse(getChatStorageIdentity()).slice(0, 3))) return false;
+    if (!value) return false;
+    if (Array.isArray(value.indices)) {
+        const ctx = SillyTavern.getContext();
+        if ((ctx.chatMetadata?.name ?? null) !== value.name || value.indices.length !== value.messages.length) return false;
+        if (value.fingerprint && chatFingerprint(ctx.chat) !== value.fingerprint) return false;
+        return value.indices.every((i, n) => Number.isInteger(i) && i >= 0 && i < ctx.chat.length &&
+            JSON.stringify(ctx.chat[i]) === JSON.stringify(value.messages[n]));
+    }
     const current = readChatJournalValue(), delta = chatJournalDelta(data);
     if (!delta) return JSON.stringify(current) === JSON.stringify(value);
     if (current.name !== value.name) return false;
@@ -836,9 +952,16 @@ export function inspectChatProposal(data) {
 export function previewChatUndo(data) {
     if (inspectChatProposal(data) !== 'after') throw new Error('The chat target changed. Undo is blocked to preserve newer edits.');
     const result = readChatJournalValue(), delta = chatJournalDelta(data);
+    if (data.before.fingerprint) {
+        for (const i of [...data.after.indices].sort((a, b) => b - a)) result.messages.splice(i, 1);
+        const restored = data.before.indices.map((i, n) => ({ i, message: data.before.messages[n] }));
+        for (const { i, message } of restored.sort((a, b) => a.i - b.i)) result.messages.splice(i, 0, structuredClone(message));
+        if (chatFingerprint(result.messages) !== data.before.fingerprint) throw new Error('The original message order cannot be restored.');
+        return result;
+    }
     if (!delta) return structuredClone(data.before);
     for (const change of delta) {
-        const index = result.messages.findIndex(message => JSON.stringify(message) === JSON.stringify(change.after));
+        const index = change.index ?? result.messages.findIndex(message => JSON.stringify(message) === JSON.stringify(change.after));
         result.messages[index] = structuredClone(change.before);
     }
     if (data.before.name !== data.after.name) result.name = data.before.name;
@@ -846,13 +969,18 @@ export function previewChatUndo(data) {
 }
 
 export async function undoChatProposal(data) {
+    if (ST_Host?.chatLoadFailed || ST_Host?.isChatLoading) return { status: 'conflict' };
     if (!data?.before || !data?.after || inspectChatProposal(data) !== 'after') return { status: 'conflict' };
     const current = captureChangeTargetGuard(), ctx = SillyTavern.getContext();
     const previous = [...ctx.chat];
     const delta = chatJournalDelta(data);
-    const replacements = delta?.map(change => ({ index: ctx.chat.findIndex(message => JSON.stringify(message) === JSON.stringify(change.after)), before: structuredClone(change.before) }));
+    const replacements = delta?.map(change => ({ index: change.index ?? ctx.chat.findIndex(message => JSON.stringify(message) === JSON.stringify(change.after)), before: structuredClone(change.before) }));
+    let restored;
     if (replacements) for (const change of replacements) ctx.chat[change.index] = change.before;
-    else ctx.chat.splice(0, ctx.chat.length, ...structuredClone(data.before.messages));
+    else {
+        try { restored = previewChatUndo(data).messages; } catch { return { status: 'conflict' }; }
+        ctx.chat.splice(0, ctx.chat.length, ...restored);
+    }
     if (ctx.chatMetadata && data.before.name !== data.after.name) ctx.chatMetadata.name = data.before.name;
     try {
         await _saveChatAfterDelete(ctx);
@@ -862,7 +990,7 @@ export async function undoChatProposal(data) {
     } catch (error) {
         if (current()) {
             if (replacements) for (const change of replacements) { if (ctx.chat[change.index] === change.before) ctx.chat[change.index] = previous[change.index]; }
-            else if (JSON.stringify(readChatJournalValue()) === JSON.stringify(data.before)) ctx.chat.splice(0, ctx.chat.length, ...previous);
+            else if (JSON.stringify(ctx.chat) === JSON.stringify(restored)) ctx.chat.splice(0, ctx.chat.length, ...previous);
             if (ctx.chatMetadata?.name === data.before.name && data.before.name !== data.after.name) ctx.chatMetadata.name = data.after.name;
         }
         return { status: 'unconfirmed', reason: error.message };

@@ -2161,18 +2161,22 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 .scp-lb-proposal-edit { border-left-color: var(--scp-accent); }
 .scp-lb-proposal-delete { border-left-color: var(--scp-danger); }
 .scp-lb-proposal-action {
-    display: inline-flex; align-items: center; padding: 1px 7px;
-    border-radius: 10px; font-size: 9px; font-weight: 700;
-    letter-spacing: 0.05em; text-transform: uppercase;
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.1);
-    color: var(--scp-text-muted); flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 5px; padding: 0;
+    border: none; border-radius: 0; font-size: 10px; font-weight: 600;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    background: none;
+    color: var(--scp-text-muted); flex-shrink: 0; line-height: 1.2;
 }
-.scp-lb-proposal-add .scp-lb-proposal-action { background: rgba(76,175,125,0.12); border-color: rgba(76,175,125,0.3); color: var(--scp-success); }
-.scp-lb-proposal-edit .scp-lb-proposal-action { background: var(--scp-accent-bg); border-color: var(--scp-accent-dim); color: var(--scp-accent); }
-.scp-lb-proposal-delete .scp-lb-proposal-action { background: rgba(255,92,92,0.1); border-color: rgba(255,92,92,0.3); color: var(--scp-danger); }
+.scp-lb-proposal-action-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 12px; height: 12px; flex-shrink: 0; opacity: 0.9;
+}
+.scp-lb-proposal-action-icon svg { width: 12px; height: 12px; display: block; }
+.scp-lb-proposal-add .scp-lb-proposal-action { color: var(--scp-success); }
+.scp-lb-proposal-edit .scp-lb-proposal-action { color: var(--scp-text-muted); }
+.scp-lb-proposal-delete .scp-lb-proposal-action { color: var(--scp-danger); }
 .scp-lb-proposal-item-info { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.scp-lb-proposal-name { font-size: 12px; font-weight: 600; color: var(--scp-text); }
+.scp-lb-proposal-name { font-size: 14px; font-weight: 700; line-height: 1.25; color: var(--scp-text); overflow-wrap: anywhere; }
 .scp-lb-proposal-world { font-size: 10px; color: var(--scp-text-muted); }
 .scp-lb-proposal-preview { font-size: 11px; color: var(--scp-text-muted); margin-top: 5px; font-style: italic; line-height: 1.5; }
 .scp-lb-proposal-triggers { font-size: 10px; color: var(--scp-accent); opacity: 0.7; margin-top: 3px; }
@@ -2292,9 +2296,33 @@ details.scp-reasoning-block[open] .scp-reasoning-summary::before { transform: ro
 .scp-lb-proposal-item-header {
     display: flex;
     align-items: center;
+    gap: 10px;
+    flex-wrap: nowrap;
+    width: 100%;
+    min-width: 0;
+}
+.scp-lb-proposal-item-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    flex: 1;
+    min-width: 0;
+}
+.scp-lb-proposal-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+}
+.scp-lb-proposal-action-row {
+    display: flex;
+    align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    width: 100%;
+    min-width: 0;
 }
 
 .scp-lb-proposal-item-btns {
@@ -5430,4 +5458,321 @@ details.scp-cl-entry[open] .scp-cl-entry-summary::before { transform: rotate(90d
     .scp-pm-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .scp-ctx-nav { min-width: 155px; width: 35%; }
     .scp-ctx-nav-btn { flex-wrap: wrap; gap: 2px; }
+}
+
+/* Proposal review and journal preferences */
+.scp-lb-proposal-item-header { min-width: 0; align-items: center; }
+.scp-lb-proposal-card .scp-pick, .scp-journal-prefs input[type=checkbox] {
+    appearance: none; -webkit-appearance: none; box-sizing: border-box;
+    display: inline-grid; place-content: center; width: 18px; min-width: 0 !important; max-width: 18px; height: 18px;
+    margin: 0 3px 0 0; flex: 0 0 18px !important; cursor: pointer; touch-action: manipulation;
+    border: 1.5px solid color-mix(in srgb, var(--scp-text-muted) 65%, transparent);
+    border-radius: 5px; background: color-mix(in srgb, var(--scp-header-bg) 85%, transparent);
+    transition: background .16s ease, border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+.scp-lb-proposal-card input.scp-pick::before, #scp-journal-prefs input[type=checkbox]::before, .scp-journal-prefs input[type=checkbox]::before { content: none; }
+.scp-lb-proposal-card .scp-pick::after, .scp-journal-prefs input[type=checkbox]::after {
+    content: ""; position: static; box-sizing: content-box; width: 9px; height: 5px; border: solid var(--scp-header-bg, #161822);
+    border-width: 0 0 2px 2px; transform: rotate(-45deg) scale(.5);
+    opacity: 0; transition: transform .16s ease, opacity .16s ease;
+}
+.scp-lb-proposal-card .scp-pick:checked, .scp-journal-prefs input[type=checkbox]:checked {
+    border-color: var(--scp-accent); background: var(--scp-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--scp-accent) 17%, transparent);
+}
+.scp-lb-proposal-card .scp-pick:checked::after, .scp-journal-prefs input[type=checkbox]:checked::after { opacity: 1; transform: rotate(-45deg) scale(1); }
+.scp-lb-proposal-card .scp-pick:focus-visible, .scp-journal-prefs input[type=checkbox]:focus-visible { outline: 2px solid var(--scp-accent); outline-offset: 3px; }
+.scp-lb-proposal-card .scp-pick:hover { border-color: var(--scp-accent); }
+.scp-lb-proposal-item.scp-picked {
+    border-color: color-mix(in srgb, var(--scp-accent) 42%, var(--scp-border));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--scp-accent) 16%, transparent), 0 4px 16px color-mix(in srgb, var(--scp-accent) 9%, transparent);
+    background: linear-gradient(110deg, color-mix(in srgb, var(--scp-accent) 11%, transparent), color-mix(in srgb, var(--scp-accent) 4%, transparent));
+}
+.scp-review-link, .scp-anchor-pick {
+    font: inherit; font-size: 12px; line-height: 1.45; color: var(--scp-accent);
+    background: transparent; padding: 6px 9px; border: 1px solid var(--scp-border);
+    border-radius: 8px; cursor: pointer; text-align: left; align-self: flex-start;
+}
+.scp-review-link:hover, .scp-anchor-pick:hover, .scp-review-link:focus-visible, .scp-anchor-pick:focus-visible {
+    border-color: var(--scp-accent); background: color-mix(in srgb, var(--scp-accent) 11%, transparent);
+}
+.scp-anchor-results { display: grid; gap: 5px; font-size: 12px; overflow-wrap: anywhere; }
+.scp-anchor-results:empty, #scp-retry-failed[hidden], .scp-pick[hidden] { display: none !important; }
+.scp-anchor-pick { color: var(--scp-text); white-space: pre-wrap; max-height: 7em; overflow: auto; }
+.scp-journal-prefs {
+    margin: 4px 14px; padding: 8px 11px; border: 1px solid var(--scp-border); border-radius: 10px;
+    font-size: 12px; overflow: auto; max-height: 34vh; flex-shrink: 0;
+}
+.scp-journal-prefs summary { cursor: pointer; font-weight: 600; }
+.scp-journal-prefs summary i { color: var(--scp-accent); margin-inline: 5px; }
+#scp-journal-usage, .scp-journal-usage { float: right; font-weight: 400; opacity: .8; font-variant-numeric: tabular-nums; }
+.scp-journal-prefs-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; opacity: .82; }
+.scp-journal-prefs-meta .scp-journal-usage { float: none; }
+.scp-journal-history-header .scp-journal-settings-toggle { margin-left: auto; margin-right: 6px; }
+.scp-retention-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; }
+.scp-retention-grid label { display: flex; flex-direction: column; gap: 5px; }
+.scp-retention-grid .scp-undo-toggle { flex-direction: row; align-items: center; cursor: pointer; }
+.scp-retention-grid .scp-undo-toggle input[type=checkbox] { width: 18px; height: 18px; flex-basis: 18px; }
+.scp-retention-grid select { width: 100%; min-width: 0; }
+.scp-retention-grid button { justify-self: end; }
+#scp-journal-policy, .scp-journal-policy { opacity: .8; line-height: 1.5; margin: 8px 0 0; }
+#scp-retry-failed { margin-left: auto; }
+@media (max-width: 520px) {
+    .scp-journal-modal .scp-modal-header { flex-wrap: wrap; gap: 6px; }
+    #scp-journal-usage { float: none; display: block; margin-top: 4px; }
+    .scp-journal-prefs { margin: 3px 8px; }
+    .scp-review-link, .scp-anchor-pick { min-height: 38px; }
+    .scp-lb-proposal-card .scp-pick { width: 21px; max-width: 21px; height: 21px; flex: 0 0 21px !important; }
+    .scp-lb-proposal-item-header { gap: 7px; }
+}
+.scp-journal-settings-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 30px; padding: 5px 10px; white-space: nowrap; }
+.scp-journal-settings-toggle i { color: var(--scp-accent); }
+.scp-journal-settings-toggle[aria-expanded=true] { border-color: var(--scp-accent-dim); background: var(--scp-accent-bg); }
+.scp-journal-settings-toggle:focus-visible { outline: 2px solid var(--scp-accent); outline-offset: 2px; }
+.scp-journal-prefs { background: color-mix(in srgb, var(--scp-header-bg) 78%, transparent); }
+.scp-journal-prefs[open] { border-color: color-mix(in srgb, var(--scp-accent) 34%, var(--scp-border)); box-shadow: 0 5px 18px color-mix(in srgb, var(--scp-accent) 7%, transparent); }
+.scp-journal-prefs summary { display: none; }
+.scp-journal-prefs:not([open]) { display: none; }
+@media (max-width: 520px) {
+    .scp-journal-settings-toggle { min-height: 34px; padding-inline: 8px; }
+}
+
+.scp-memory-apply-selected[hidden] { display: none !important; }
+.scp-lb-proposal-footer { flex-wrap: wrap; }
+
+/* ── Character fields master toggle ───────────────────────────── */
+.scp-ce-master-toggle { font-weight: 600; margin-bottom: 4px; }
+.scp-ce-fields-list {
+    display: flex; flex-direction: column; gap: 5px;
+    padding-left: 14px;
+    border-left: 2px solid rgba(255, 255, 255, 0.08);
+    transition: opacity 0.15s ease;
+}
+.scp-ce-fields-list.scp-ce-fields-disabled {
+    opacity: 0.4;
+    filter: grayscale(0.85);
+    pointer-events: none;
+    user-select: none;
+}
+.scp-ce-fields-list.scp-ce-fields-disabled * { cursor: not-allowed !important; }
+
+/* ── Lorebook Manager pin icon toggle ─────────────────────────── */
+.scp-lb-detail-pin-btn svg { width: 13px; height: 13px; display: block; }
+.scp-lb-detail-pin-btn.scp-pinned {
+    color: var(--scp-accent);
+    background: var(--scp-accent-bg);
+    border-color: var(--scp-accent-dim);
+}
+
+/* ── Memory proposal card polish ──────────────────────────────── */
+.scp-memory-scope-pill {
+    font-size: 9px; font-weight: 600; padding: 1px 7px;
+    border-radius: 999px; text-transform: capitalize;
+    letter-spacing: 0.03em;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--scp-text-muted);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.scp-memory-edit-panel {
+    margin-top: 8px; padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex; flex-direction: column; gap: 8px;
+}
+.scp-memory-edit-panel .scp-x-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--scp-text-muted); }
+.scp-memory-proposal-preview { white-space: pre-wrap; overflow-wrap: anywhere; font-style: normal; color: var(--scp-text); opacity: 0.88; }
+.scp-default-prompt-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ── Comprehensive Low Performance Mode (toaster-proof) ───────── */
+body.scp-perf-mode #scp-window,
+body.scp-perf-mode #scp-dock-icon,
+body.scp-perf-mode .scp-modal-overlay,
+body.scp-perf-mode .scp-dialog-overlay,
+body.scp-perf-mode .scp-lb-overlay,
+body.scp-perf-mode .scp-char-overlay,
+body.scp-perf-mode .scp-settings-overlay,
+body.scp-perf-mode .scp-picker-overlay,
+body.scp-perf-mode .scp-x-overlay,
+body.scp-perf-mode .scp-x-dialog,
+body.scp-perf-mode .scp-menu-panel,
+body.scp-perf-mode .scp-sess-dropdown,
+body.scp-perf-mode .scp-toast,
+body.scp-perf-mode #scp-window *,
+body.scp-perf-mode #scp-dock-icon *,
+body.scp-perf-mode .scp-modal-overlay *,
+body.scp-perf-mode .scp-dialog-overlay *,
+body.scp-perf-mode .scp-lb-overlay *,
+body.scp-perf-mode .scp-char-overlay *,
+body.scp-perf-mode .scp-settings-overlay *,
+body.scp-perf-mode .scp-picker-overlay *,
+body.scp-perf-mode .scp-x-overlay * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    animation: none !important;
+    transition: none !important;
+    filter: none !important;
+}
+body.scp-perf-mode #scp-window *,
+body.scp-perf-mode .scp-modal-overlay *,
+body.scp-perf-mode .scp-dialog-overlay *,
+body.scp-perf-mode .scp-lb-overlay *,
+body.scp-perf-mode .scp-char-overlay *,
+body.scp-perf-mode .scp-settings-overlay *,
+body.scp-perf-mode .scp-picker-overlay *,
+body.scp-perf-mode .scp-x-overlay * {
+    box-shadow: none !important;
+}
+body.scp-perf-mode #scp-window {
+    contain: layout style;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55) !important;
+}
+body.scp-perf-mode #scp-window .scp-msg {
+    contain: layout style;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 84px;
+}
+body.scp-perf-mode video#scp-bg-media,
+body.scp-perf-mode .scp-bg-media[src$=".mp4"],
+body.scp-perf-mode .scp-bg-media[src$=".webm"] {
+    display: none !important;
+}
+
+/* ── Lorebook Manager Character/Tags Filter ───────────────────── */
+.scp-lb-charfilter-section {
+    grid-column: 1 / -1;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: rgba(0, 0, 0, 0.14);
+}
+.scp-lb-cf-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--scp-text);
+}
+.scp-lb-cf-summary::-webkit-details-marker { display: none; }
+.scp-lb-cf-summary::before {
+    content: "▸";
+    font-size: 11px;
+    opacity: 0.7;
+    transition: transform 0.15s ease;
+    margin-right: 4px;
+}
+.scp-lb-charfilter-section[open] > .scp-lb-cf-summary::before { transform: rotate(90deg); }
+.scp-lb-cf-title { flex: 1; min-width: 0; }
+.scp-lb-cf-badge {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--scp-text-muted);
+    white-space: nowrap;
+}
+.scp-lb-cf-badge.is-active {
+    background: var(--scp-accent-bg);
+    color: var(--scp-accent);
+    border: 1px solid var(--scp-accent-dim);
+}
+.scp-lb-cf-badge.is-exclude {
+    background: rgba(255, 92, 92, 0.12);
+    color: var(--scp-danger);
+    border: 1px solid rgba(255, 92, 92, 0.35);
+}
+.scp-lb-cf-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+}
+.scp-lb-cf-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.scp-lb-cf-controls select { flex: 1; min-width: 0; }
+.scp-lb-cf-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+.scp-lb-cf-chips:empty { display: none; }
+.scp-lb-cf-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--scp-accent-bg);
+    border: 1px solid var(--scp-accent-dim);
+    color: var(--scp-text);
+}
+.scp-lb-cf-chip-tag {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+.scp-lb-cf-chip-rm {
+    border: 0;
+    background: none;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+}
+.scp-lb-cf-chip-rm:hover { opacity: 1; color: var(--scp-danger); }
+.scp-lb-cf-list {
+    max-height: 180px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.scp-lb-cf-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+}
+.scp-lb-cf-item:hover { background: rgba(255, 255, 255, 0.06); }
+.scp-lb-cf-empty {
+    font-size: 11px;
+    color: var(--scp-text-muted);
+    padding: 6px;
+    text-align: center;
+}
+
+/* ── Change Journal swipe origin badge ────────────────────────── */
+.scp-journal-swipe-badge {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--scp-accent-bg);
+    color: var(--scp-accent);
+    border: 1px solid var(--scp-accent-dim);
+    white-space: nowrap;
+}
+.scp-journal-swipe-badge.is-other-swipe {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--scp-text-muted);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+.scp-journal-swipe-badge.is-deleted-swipe {
+    background: rgba(255, 165, 64, 0.12);
+    color: #f0b36a;
+    border-color: rgba(255, 165, 64, 0.35);
 }

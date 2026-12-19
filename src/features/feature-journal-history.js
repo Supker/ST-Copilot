@@ -6,11 +6,20 @@ import {
     getChatStorageIdentity,
     getSessionActivationToken,
     persistLocalJournalNow,
+    pruneOrphanedJournalEntries,
 } from '../session.js';
-import { createLocalJournalStore, journalText, journalObjectId } from './feature-local-journal.js';
+import {
+    createLocalJournalStore,
+    getCachedIdbJournalEntries,
+    idbWriteJournal,
+    JOURNAL_KEY_PREFIX,
+    journalText,
+    journalObjectId,
+} from './feature-local-journal.js';
 import { openTextDiffModal } from '../utils/util-diff.js';
 import { showCustomDialog } from '../utils/util-dom.js';
 import { el, action, input, select, modal, clone, canonical } from '../ui/ui-expansion.js';
+import { createJournalSettingsPanel, journalSettings } from '../ui/ui-journal-settings.js';
 
 export function historicalSnapshots(entry) {
     if (entry.historical && Object.hasOwn(entry.historical, 'before') && Object.hasOwn(entry.historical, 'after'))
@@ -99,7 +108,7 @@ export function finishManualJournalChange(receipt, applied, reason = '') {
     entry.status = applied ? 'applied' : 'failed';
     entry.reason = reason;
     entry.updatedAt = Date.now();
-    if (applied) {
+    if (applied && entry.source !== 'chat-edit') {
         const data = entry.undoData;
         entry.historical = {
             before: clone(entry.source === 'lorebook' ? data.beforeEntry : (data.beforeSettings ?? data.before)),
@@ -113,7 +122,7 @@ export function allChatJournalRecords() {
     const records = [],
         seen = new Set(),
         identity = JSON.parse(getChatStorageIdentity()).slice(0, 3),
-        prefix = 'st-copilot:journal:v1:';
+        prefix = JOURNAL_KEY_PREFIX;
     for (const session of getChatBucket().sessions) {
         for (const entry of getAcknowledgedChangeJournal(session)) {
             const id = JSON.stringify([session.id, entry.id]);
@@ -122,8 +131,20 @@ export function allChatJournalRecords() {
             records.push({ entry, session, sessionId: session.id, save: () => persistLocalJournalNow(session) });
         }
     }
+    for (const { key, entries } of getCachedIdbJournalEntries(prefix)) {
+        try {
+            const owner = JSON.parse(key.slice(prefix.length));
+            if (JSON.stringify(owner.slice(0, 3)) !== JSON.stringify(identity)) continue;
+            for (const entry of entries) {
+                const id = JSON.stringify([owner[3], entry.id]);
+                if (seen.has(id)) continue;
+                seen.add(id);
+                records.push({ entry, sessionId: owner[3], save: () => void idbWriteJournal(key, entries) });
+            }
+        } catch (_) {}
+    }
     const storage = globalThis.localStorage;
-    if (!storage) return records;
+    if (!storage) return records.sort((a, b) => (b.entry.createdAt || 0) - (a.entry.createdAt || 0));
     for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
         if (!key?.startsWith(prefix)) continue;
@@ -340,6 +361,22 @@ export function openJournalHistory({ objectId, query = '', pendingOnly = false }
         );
     const controls = el('div', null, 'scp-x-toolbar'),
         list = el('div', null, 'scp-x-body');
+    const prefsPanel = createJournalSettingsPanel();
+    const settingsToggle = document.createElement('button');
+    settingsToggle.type = 'button';
+    settingsToggle.className = 'scp-action-btn scp-journal-settings-toggle';
+    settingsToggle.setAttribute('aria-expanded', 'false');
+    settingsToggle.innerHTML = '<i class="fa-solid fa-gear" aria-hidden="true"></i><span>Settings</span>';
+    const syncSettingsToggle = () => settingsToggle.setAttribute('aria-expanded', String(Boolean(prefsPanel.open)));
+    settingsToggle.addEventListener('click', () => {
+        prefsPanel.open = !prefsPanel.open;
+        syncSettingsToggle();
+    });
+    prefsPanel.addEventListener('toggle', syncSettingsToggle);
+    const closeBtn = view.header.querySelector?.('.scp-hbtn-close');
+    if (closeBtn) view.header.insertBefore(settingsToggle, closeBtn);
+    else view.header.append(settingsToggle);
+    view.header.classList.add('scp-journal-history-header');
     let objectModeLabel = objectId || '', allObjectsScrollTop = 0;
     search.placeholder = 'Search changes, properties, objects…';
     controls.append(
@@ -348,7 +385,12 @@ export function openJournalHistory({ objectId, query = '', pendingOnly = false }
         status,
         action('Refresh', render),
     );
-    view.body.append(controls, list);
+    view.body.append(prefsPanel, controls, list);
+    const isCurrentView = () => identity === getChatStorageIdentity() && activation === getSessionActivationToken();
+    const syncSettingsPanel = () => {
+        const currentSession = getCurrentSession();
+        if (currentSession) journalSettings(currentSession, isCurrentView, render, view.dialog);
+    };
     const objectMode = el('div', null, 'scp-journal-object-mode');
     const backToJournal = action('Back to Journal', () => {
         objectId = null;
@@ -360,12 +402,14 @@ export function openJournalHistory({ objectId, query = '', pendingOnly = false }
     objectMode.append(backToJournal, objectModeTitle);
     if (objectId) view.body.prepend(objectMode);
     function render() {
+        syncSettingsPanel();
         list.replaceChildren();
         if (objectId) {
             if (!objectMode.isConnected) view.body.insertBefore(objectMode, controls);
             objectModeTitle.textContent = `Object History · ${objectModeLabel || objectId}`;
         } else objectMode.remove();
         const currentSession = getCurrentSession();
+        if (currentSession) pruneOrphanedJournalEntries(currentSession);
         const currentSessionId = currentSession?.id;
         const rows = allChatJournalRecords().filter(
             (record) => {
@@ -421,6 +465,43 @@ export function openJournalHistory({ objectId, query = '', pendingOnly = false }
                 head.append(
                     el('strong', entry.target, 'scp-journal-title'),
                     el('span', statusText, 'scp-journal-badge'),
+                );
+                if (entry.sourceMessageId && Array.isArray(record.session?.messages)) {
+                    const msgIdx = record.session.messages.findIndex(m => m?.id === entry.sourceMessageId);
+                    if (msgIdx !== -1) {
+                        const msg = record.session.messages[msgIdx];
+                        const swipes = Array.isArray(msg.swipes) ? msg.swipes : [];
+                        const activeSwipeIdx = msg.swipeIndex || 0;
+                        let swipeLabel = '';
+                        let swipeClass = 'scp-journal-swipe-badge';
+                        let swipeTitle = '';
+                        if (entry.sourceSwipeId || swipes.length > 1) {
+                            const matchedIdx = entry.sourceSwipeId
+                                ? swipes.findIndex((sw, i) => (sw?.journalId || (i === 0 ? 'original' : null)) === entry.sourceSwipeId)
+                                : (Number.isInteger(entry.sourceSwipeIndex) && entry.sourceSwipeIndex < swipes.length ? entry.sourceSwipeIndex : -1);
+                            if (matchedIdx === -1 && entry.sourceSwipeId) {
+                                swipeLabel = `Msg #${msgIdx + 1} · Deleted swipe`;
+                                swipeClass += ' is-deleted-swipe';
+                                swipeTitle = `From a removed swipe of message #${msgIdx + 1}`;
+                            } else if (matchedIdx !== -1 && swipes.length > 1) {
+                                const isOther = matchedIdx !== activeSwipeIdx;
+                                swipeLabel = `Msg #${msgIdx + 1} · Swipe ${matchedIdx + 1}/${swipes.length}`;
+                                if (isOther) {
+                                    swipeClass += ' is-other-swipe';
+                                    swipeTitle = `From swipe ${matchedIdx + 1} of ${swipes.length} (currently viewing swipe ${activeSwipeIdx + 1})`;
+                                } else {
+                                    swipeTitle = `From current swipe ${matchedIdx + 1} of ${swipes.length} of message #${msgIdx + 1}`;
+                                }
+                            }
+                        }
+                        if (swipeLabel) {
+                            const swipeBadge = el('span', swipeLabel, swipeClass);
+                            swipeBadge.title = swipeTitle;
+                            head.append(swipeBadge);
+                        }
+                    }
+                }
+                head.append(
                     el(
                         'small',
                         entry.source +

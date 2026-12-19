@@ -39,5 +39,6 @@ export const DBG_SKIP = new Set([
     'customTheme','savedThemes','sessions','starredMessages',
     'stats','quickPromptSets','customSounds','completionSoundData',
     'quickPrompts','profiles','promptPresets','altGreetingIndices',
-    'windowBgUrl','customBackgrounds','memories','lorebookGraph'
+    'windowBgUrl','customBackgrounds','memories','lorebookGraph',
+    'customKey'
 ]);

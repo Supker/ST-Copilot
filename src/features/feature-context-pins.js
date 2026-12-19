@@ -34,6 +34,9 @@ export function syncPinButton(button, pinned) {
     button.title = pinned ? 'Unpin from Copilot context' : 'Pin to Copilot context';
     button.setAttribute('aria-label', button.title);
 }
+export function syncRoleplayPinButtonVisibility(button, hide) {
+    if (button?.style) button.style.display = hide ? 'none' : '';
+}
 export function removeCopilotMessagePin(session, message) {
     const pins = getSettings().contextPins || [];
     const next = pins.filter(pin => !(pin.scope === pinScope() && pin.type === 'copilot' &&
@@ -126,6 +129,28 @@ export function roleplayContextPin(message) {
     return getContextPins().find(pin => pin.type === 'roleplay' && (pin.source.stamp
         ? String(message.send_date ?? '') === pin.source.stamp && message.name === pin.source.name
         : message.mes === pin.source.original && message.name === pin.source.name));
+}
+export function lorebookContextPin(bookName, uid) {
+    if (!bookName || uid === undefined || uid === null) return undefined;
+    return getContextPins().find(
+        pin => pin.type === 'lorebook' && pin.source?.book === bookName && String(pin.source?.uid) === String(uid),
+    );
+}
+export function toggleLorebookPin(bookName, entry) {
+    if (!bookName || !entry) return null;
+    const existing = lorebookContextPin(bookName, entry.uid);
+    if (existing) {
+        getSettings().contextPins = getSettings().contextPins.filter(pin => pin.id !== existing.id);
+        saveSettings();
+        document.dispatchEvent?.(new Event('scp-context-pins-updated'));
+        return null;
+    }
+    return addContextPin(
+        'lorebook',
+        { book: bookName, uid: entry.uid },
+        entry.content,
+        entry.comment || 'Lorebook entry',
+    );
 }
 export function toggleRoleplayPin(index) {
     const existing = roleplayContextPin(SillyTavern.getContext().chat?.[index]);

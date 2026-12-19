@@ -22,6 +22,7 @@ import * as apiMod from './api.js';
 
 export let ST_WorldInfo = null;
 export let ST_Utils = null;
+export let ST_Host = null;
 export let extVersion = '?';
 export let __extPath = 'third-party/ST-Copilot';
 
@@ -395,8 +396,6 @@ function attachWindowListeners() {
 
     document.getElementById('scp-stop-btn')?.addEventListener('click', () => {
         state.abortController?.abort();
-        const { stopGeneration } = SillyTavern.getContext();
-        if (typeof stopGeneration === 'function') stopGeneration();
     });
 
     const inputEl = document.getElementById('scp-input');
@@ -469,25 +468,6 @@ function attachWindowListeners() {
         }
     });
 
-    const depthSlider = document.getElementById('scp-depth-slider');
-    if (depthSlider) {
-        depthSlider.value = getSettings().contextDepth;
-        const dv = document.getElementById('scp-depth-val');
-        if(dv) dv.textContent = depthSlider.value;
-
-        depthSlider.addEventListener('input', () => {
-            const dv = document.getElementById('scp-depth-val');
-            if(dv) dv.textContent = depthSlider.value;
-        });
-
-        depthSlider.addEventListener('change', () => {
-            const val = parseInt(depthSlider.value);
-            getSettings().contextDepth = val;
-            saveSettings();
-            syncOverlayUI('contextDepth', val);
-            updateMsgCount(getCurrentSession());
-        });
-    }
     setupDepthClickEdit();
 }
 
@@ -496,6 +476,7 @@ async function init() {
 
     try { ST_WorldInfo = await import('/scripts/world-info.js'); } catch(e) { console.warn('ST-Copilot: Could not import world-info.js'); }
     try { ST_Utils = await import('/scripts/utils.js'); } catch(e) { console.warn('ST-Copilot: Could not import utils.js'); }
+    try { const hostPath = '/script.js'; ST_Host = await import(hostPath); } catch(_) {}
 
     await loadManifestVersion();
 
@@ -585,11 +566,17 @@ async function init() {
             et.MESSAGE_SWIPED || 'message_swiped'
         ];
 
-        dynEvents.forEach(e => {
-            if (e) es.on(e, () => {
+        let _dynRefreshTimer = null;
+        const scheduleDynRefresh = () => {
+            if (_dynRefreshTimer !== null) return;
+            _dynRefreshTimer = setTimeout(() => {
+                _dynRefreshTimer = null;
                 updateDepthSlidersMax();
                 refreshPromptManager();
-            });
+            }, 80);
+        };
+        dynEvents.forEach(e => {
+            if (e) es.on(e, scheduleDynRefresh);
         });
         new Set([et.PRESET_CHANGED, et.MAIN_API_CHANGED, et.OAI_PRESET_CHANGED].filter(Boolean))
             .forEach(event => es.on(event, () => refreshPromptManager()));
@@ -604,6 +591,7 @@ async function init() {
     window.addEventListener('message', e => {
         if (!e.data || typeof e.data !== 'object') return;
         if (e.data.type === 'scp-iframe-h') {
+            if (!Number.isFinite(e.data.h)) return;
             document.querySelectorAll('.scp-html-block-iframe').forEach(f => {
                 try { if (f.contentWindow === e.source) f.style.height = `${Math.max(40, Math.min(1200, e.data.h + 16))}px`; } catch(_) {}
             });

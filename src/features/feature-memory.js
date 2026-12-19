@@ -1,3 +1,4 @@
+import { compactSnapshots } from './feature-journal-policy.js';
 import { EXT_DISPLAY, DEFAULT_MEMORY_PROMPT, MEMORY_FORMAT_BLOCK } from '../constants.js';
 import { getSettings, saveSettings, getCurrentSession, getBindingKey, getChangeJournal, recordChangeProposalEvent, persistLocalJournalNow, getChatStorageIdentity, getSessionActivationToken, expandReadOnlyPromptMacros } from '../session.js';
 import { _dbgAdd } from '../utils/util-debug.js';
@@ -7,6 +8,10 @@ import { canonical, clone, el, action, input, field, toggle, modal, select } fro
 import { multiSelectDropdown } from '../ui/ui-multi-select.js';
 import { openTextDiffModal } from '../utils/util-diff.js';
 import { createId } from '../utils/util-id.js';
+import { I } from '../constants.js';
+import { iconSvg } from '../ui/ui-icons.js';
+import { createProposalTemplate, createProposalItemTemplate, populateProposalItemMeta } from '../ui/ui-proposal-template.js';
+import { selectionFor } from '../ui/ui-proposal-review.js';
 
 export function genMemoryId() {
     return 'mem_' + createId();
@@ -649,6 +654,30 @@ export function stageMemoryProposals(changes,sourceMessageId) {
     if(staged.length){persistLocalJournalNow(session);globalThis.toastr?.info(staged.length+' proposed memory change(s) await approval.');}
     return staged;
 }
+function persistMemoryDecision(session, entry, status, after) {
+    // Keep the live draft and its controls usable when local storage refuses
+    // the decision (quota, unavailable storage or a competing tab).
+    const previous = { ...entry };
+    const timestamp = Date.now();
+    if (status === 'applied') {
+        entry.undoData = { ...entry.undoData, after: clone(after) };
+        entry.historical = { before: clone(entry.undoData.before), after: clone(after) };
+    }
+    entry.status = status;
+    entry.updatedAt = timestamp;
+    entry.history = [...entry.history, { id: genMemoryId(), status, timestamp }];
+    const restore = status === 'applied' && getSettings().journalPolicy?.undo === false
+        ? compactSnapshots([entry], 'Undo was off when this change was applied.') : null;
+    try {
+        persistLocalJournalNow(session);
+    } catch (error) {
+        restore?.();
+        if (!Object.hasOwn(previous, 'historical')) delete entry.historical;
+        Object.assign(entry, previous);
+        throw error;
+    }
+}
+
 export function applyMemoryProposal(entry) {
     const session=getCurrentSession(),data=entry.undoData;
     if(!getChangeJournal(session).includes(entry)||entry.status!=='pending'||!data)throw new Error('This proposal is unavailable.');
@@ -656,13 +685,13 @@ export function applyMemoryProposal(entry) {
         const current=Object.fromEntries(data.ids.map(id=>[id,getMemories()[id]||null]));
         if(canonical(current)!==canonical(data.before))throw new Error('Conflict: a selected memory changed.');
         if(entry.actor==='ai'&&data.ids.some(id=>getMemories()[id]?.locked))throw new Error('A selected memory is locked.');
-        entry.historical={before:clone(data.before),after:clone(data.after)};entry.status='applied';entry.updatedAt=Date.now();entry.history.push({id:genMemoryId(),status:'applied',timestamp:Date.now()});persistLocalJournalNow(session);
+        persistMemoryDecision(session, entry, 'applied', data.after);
         for(const id of data.ids){if(data.after[id])getMemories()[id]=clone(data.after[id]);else delete getMemories()[id];}saveSettings();updateMemoryDot();return;
     }
     if(canonical(getMemories()[data.id]||null)!==canonical(data.before))throw new Error('Conflict: this memory changed since the proposal was created. Review a new proposal.');
     if(getMemories()[data.id]?.locked)throw new Error('Unlock this memory before applying an AI change.');
     const after=clone(data.after);if(after?.temporary&&!data.before){after.expiryChat=memoryClockKey();after.expiresAtCount=memoryClock()+after.ttlMessages;}
-    entry.undoData.after=clone(after);entry.historical={before:clone(data.before),after:clone(after)};entry.status='applied';entry.updatedAt=Date.now();entry.history.push({id:genMemoryId(),status:'applied',timestamp:Date.now()});persistLocalJournalNow(session);
+    persistMemoryDecision(session, entry, 'applied', after);
     if(after)getMemories()[data.id]=after;else delete getMemories()[data.id];saveSettings();updateMemoryDot();
 }
 export function undoMemoryProposal(data) {
@@ -689,24 +718,230 @@ export async function consolidateMemories(ids) {
     }));
 }
 export function renderProposedMemoryChanges(container,sourceMessageId) {
-    container.querySelectorAll('.scp-memory-pending').forEach(card=>card.remove());
+    container.querySelectorAll('.scp-memory-proposal-card, .scp-memory-pending, .scp-memory-apply-selected').forEach(node=>node.remove());
     const session=getCurrentSession(),activation=getSessionActivationToken(),identity=getChatStorageIdentity();
+    if(!session)return 0;
     const current=()=>session===getCurrentSession()&&activation===getSessionActivationToken()&&identity===getChatStorageIdentity();
     const entries=getChangeJournal(session).filter(entry=>entry.source==='memory'&&entry.status==='pending'&&(!sourceMessageId||entry.sourceMessageId===sourceMessageId));
-    for(const entry of entries){
-        const card=el('article',null,'scp-x-card scp-memory-pending scp-lb-proposal-card');card.dataset.memoryProposal=entry.id;
-        card._scpContextCheck=current;
-        const next=entry.undoData.kind==='batch'?Object.values(entry.undoData.after).find(Boolean):entry.undoData.after,text=el('textarea',null,'scp-sp-textarea');text.rows=4;text.value=next?.value||'';
-        const source=next||entry.undoData.before||{};card.dataset.memoryScope=source.scope||'';card.dataset.memorySearch=[entry.target,entry.preview,source.key,source.value,source.scope].join(' ').toLocaleLowerCase();
-        card.append(el('strong','Proposed Memory Change · '+entry.target),el('small',entry.preview),el('div',(next||entry.undoData.before)?.scope+' scope'));
-        if(next){const key=input(next.key);card.append(field('Key',key),field('Value',text));
-            const saveDraft=()=>{if(!current()||entry.status!=='pending')return;next.key=key.value;next.value=text.value;entry.updatedAt=Date.now();persistLocalJournalNow(session);};
-            key.addEventListener('change',saveDraft);text.addEventListener('change',saveDraft);
-            let draftTimer;const queueDraft=()=>{clearTimeout(draftTimer);draftTimer=setTimeout(saveDraft,180);};
-            key.addEventListener('input',queueDraft);text.addEventListener('input',queueDraft);
+    if(!entries.length)return 0;
+
+    const { card: frame, header, countBadge, dismissButton, list, footer } = createProposalTemplate({
+        title: entries.length === 1 ? 'Proposed Memory Change' : 'Proposed Memory Changes',
+        count: `${entries.length} pending`,
+        iconHtml: iconSvg('memory'),
+    });
+    frame.classList.add('scp-memory-proposal-card');
+    if (sourceMessageId) frame.dataset.for = sourceMessageId;
+    frame.append(header, list, footer);
+
+    const itemEls = [];
+    const itemStates = entries.map(() => 'pending');
+    const itemAppliers = [];
+
+    const batchApplyBtn = document.createElement('button');
+    batchApplyBtn.type = 'button';
+    batchApplyBtn.className = 'scp-lb-proposal-apply scp-memory-apply-selected';
+    batchApplyBtn.textContent = entries.length > 1 ? 'Apply All' : 'Apply';
+
+    const batchRejectBtn = document.createElement('button');
+    batchRejectBtn.type = 'button';
+    batchRejectBtn.className = 'scp-lb-proposal-reject';
+    batchRejectBtn.textContent = entries.length > 1 ? 'Reject All' : 'Reject';
+
+    const syncFrame = () => {
+        const remaining = itemStates.filter(s => s === 'pending').length;
+        countBadge.textContent = `${remaining} pending`;
+        if (!remaining) frame.remove();
+    };
+
+    const getSelection = () => selector?.sync?.();
+    let selector = null;
+
+    entries.forEach((entry, index) => {
+        const isBatch = entry.undoData?.kind === 'batch';
+        const before = isBatch ? null : (entry.undoData?.before || null);
+        const next = isBatch ? Object.values(entry.undoData.after || {}).find(Boolean) : (entry.undoData?.after || null);
+        const source = next || before || {};
+        const scopeLabel = source.scope ? String(source.scope) : 'global';
+        const actionMeta = isBatch
+            ? { cls: 'scp-lb-proposal-edit', label: 'Consolidate', icon: 'layers' }
+            : !before && next
+                ? { cls: 'scp-lb-proposal-add', label: 'Add Memory', icon: 'plus' }
+                : before && !next
+                    ? { cls: 'scp-lb-proposal-delete', label: 'Delete Memory', icon: 'trash' }
+                    : { cls: 'scp-lb-proposal-edit', label: 'Update Memory', icon: 'edit' };
+
+        const { item, header: itemHeader, meta: itemMeta, actions } = createProposalItemTemplate(`${actionMeta.cls} scp-memory-pending`);
+        item.dataset.memoryProposal = entry.id;
+        item.dataset.memoryScope = source.scope || '';
+        item.dataset.memorySearch = [entry.target, entry.preview, source.key, source.value, source.scope].join(' ').toLocaleLowerCase();
+        item._scpContextCheck = current;
+
+        const scopePill = el('span', scopeLabel, 'scp-memory-scope-pill');
+        scopePill.title = `Scope: ${scopeLabel}`;
+        const rawTitle = next?.key || before?.key || String(entry.target || 'Memory').replace(/^Memory\s*\/\s*/i, '');
+        const { titleEl } = populateProposalItemMeta(itemMeta, {
+            title: rawTitle,
+            action: actionMeta.label,
+            actionIcon: actionMeta.icon,
+            titleExtra: [scopePill],
+        });
+
+        const previewText = next?.value || before?.value || entry.preview || '';
+        const previewEl = el('div', null, 'scp-lb-proposal-preview scp-memory-proposal-preview');
+        const isLong = previewText.length > 180;
+        previewEl.textContent = isLong ? previewText.slice(0, 180) + '…' : previewText;
+        if (isLong) {
+            let expanded = false;
+            previewEl.title = 'Click to expand';
+            previewEl.style.cursor = 'pointer';
+            previewEl.addEventListener('click', ev => {
+                ev.stopPropagation();
+                if (window.getSelection()?.toString()) return;
+                expanded = !expanded;
+                previewEl.textContent = expanded ? previewText : previewText.slice(0, 180) + '…';
+                previewEl.style.whiteSpace = expanded ? 'pre-wrap' : '';
+            });
         }
-        const controls=el('div',null,'scp-x-toolbar');controls.append(action('Diff',()=>openTextDiffModal(entry.target,JSON.stringify(entry.undoData.before,null,2),JSON.stringify(entry.undoData.after,null,2))),action('Apply',()=>{if(next&&(!next.value.trim()||!next.key.trim()))throw new Error('Key and value are required.');applyMemoryProposal(entry);card.remove();}),action('Reject',()=>{entry.status='rejected';entry.updatedAt=Date.now();entry.history.push({id:genMemoryId(),status:'rejected',timestamp:Date.now()});persistLocalJournalNow(session);card.remove();}));card.append(controls);container.append(card);
-    }
+
+        const finish = (nextStatus) => {
+            itemStates[index] = nextStatus;
+            item.remove();
+            syncFrame();
+            getSelection();
+        };
+
+        const applyOne = () => {
+            if (!current() || entry.status !== 'pending' || itemStates[index] !== 'pending') return;
+            if (next && (!String(next.value || '').trim() || !String(next.key || '').trim())) {
+                throw new Error('Key and value are required.');
+            }
+            applyMemoryProposal(entry);
+            finish('applied');
+        };
+        itemAppliers.push(applyOne);
+
+        const rejectOne = () => {
+            if (!current() || entry.status !== 'pending' || itemStates[index] !== 'pending') return;
+            persistMemoryDecision(session, entry, 'rejected');
+            finish('rejected');
+        };
+
+        let editPanel = null;
+        if (next) {
+            const keyInput = input(next.key || '');
+            const valInput = el('textarea', null, 'scp-sp-textarea');
+            valInput.rows = 4;
+            valInput.value = next.value || '';
+            const saveDraft = () => {
+                if (!current() || entry.status !== 'pending') return;
+                next.key = keyInput.value;
+                next.value = valInput.value;
+                titleEl.textContent = keyInput.value.trim() || rawTitle;
+                const updatedText = valInput.value;
+                previewEl.textContent = updatedText.length > 180 ? updatedText.slice(0, 180) + '…' : updatedText;
+                entry.updatedAt = Date.now();
+                persistLocalJournalNow(session);
+            };
+            let draftTimer;
+            const queueDraft = () => { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 180); };
+            keyInput.addEventListener('change', saveDraft);
+            valInput.addEventListener('change', saveDraft);
+            keyInput.addEventListener('input', queueDraft);
+            valInput.addEventListener('input', queueDraft);
+
+            editPanel = el('div', null, 'scp-memory-edit-panel');
+            editPanel.style.display = 'none';
+            editPanel.append(field('Title / Key', keyInput), field('Memory text', valInput));
+
+            const editToggle = document.createElement('button');
+            editToggle.type = 'button';
+            editToggle.className = 'scp-lb-proposal-edit-toggle';
+            editToggle.title = 'Edit before applying';
+            editToggle.setAttribute('aria-label', 'Edit memory proposal');
+            editToggle.innerHTML = I.edit;
+            editToggle.addEventListener('click', ev => {
+                ev.stopPropagation();
+                const open = editPanel.style.display === 'none';
+                editPanel.style.display = open ? '' : 'none';
+                editToggle.classList.toggle('active', open);
+                if (open) valInput.focus();
+            });
+            actions.append(editToggle);
+        }
+
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = 'scp-lb-proposal-diff-btn';
+        diffBtn.title = 'View diff';
+        diffBtn.setAttribute('aria-label', 'View memory diff');
+        diffBtn.innerHTML = I.diff;
+        diffBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            const left = isBatch
+                ? JSON.stringify(entry.undoData.before, null, 2)
+                : (before ? `${before.key || ''}\n\n${before.value || ''}` : '');
+            const right = isBatch
+                ? JSON.stringify(entry.undoData.after, null, 2)
+                : (next ? `${next.key || ''}\n\n${next.value || ''}` : '');
+            openTextDiffModal(entry.target, left, right);
+        });
+
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'scp-lb-proposal-item-apply';
+        applyBtn.title = 'Apply this memory change';
+        applyBtn.setAttribute('aria-label', 'Apply memory change');
+        applyBtn.innerHTML = I.check;
+        applyBtn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            try { applyOne(); } catch (err) { globalThis.toastr?.warning?.(err?.message || 'Could not apply memory change.', EXT_DISPLAY); }
+        });
+
+        const rejectBtn = document.createElement('button');
+        rejectBtn.type = 'button';
+        rejectBtn.className = 'scp-lb-proposal-item-reject';
+        rejectBtn.title = 'Reject this memory change';
+        rejectBtn.setAttribute('aria-label', 'Reject memory change');
+        rejectBtn.innerHTML = I.x;
+        rejectBtn.addEventListener('click', ev => { ev.stopPropagation(); rejectOne(); });
+
+        actions.append(diffBtn, applyBtn, rejectBtn);
+        itemHeader.append(itemMeta, actions);
+        item.append(itemHeader, previewEl);
+        if (editPanel) item.append(editPanel);
+        list.append(item);
+        itemEls.push(item);
+    });
+
+    selector = selectionFor(itemEls, i => itemStates[i] === 'pending', batchApplyBtn);
+    selector.sync();
+
+    batchApplyBtn.addEventListener('click', () => {
+        if (!current()) return;
+        for (let i = 0; i < entries.length; i++) {
+            if (itemStates[i] !== 'pending' || !selector.includes(i) || !itemEls[i].isConnected) continue;
+            try { itemAppliers[i](); } catch (err) { globalThis.toastr?.warning?.(err?.message || 'Could not apply memory change.', EXT_DISPLAY); }
+        }
+    });
+
+    const rejectAll = () => {
+        if (!current()) return;
+        for (let i = 0; i < entries.length; i++) {
+            if (itemStates[i] !== 'pending' || !itemEls[i].isConnected) continue;
+            persistMemoryDecision(session, entries[i], 'rejected');
+            itemStates[i] = 'rejected';
+            itemEls[i].remove();
+        }
+        syncFrame();
+    };
+    batchRejectBtn.addEventListener('click', rejectAll);
+    dismissButton.addEventListener('click', rejectAll);
+    footer.append(batchApplyBtn, batchRejectBtn);
+
+    const msgActions = container.querySelector('.scp-msg-actions');
+    if (msgActions) container.insertBefore(frame, msgActions);
+    else container.append(frame);
     return entries.length;
 }
 export async function openMemoryManager({focusId,pendingOnly=false}={}) {
@@ -771,7 +1006,11 @@ export async function openMemoryManager({focusId,pendingOnly=false}={}) {
 
 export function stageMemoryConsolidation(change,sourceMessageId,actor='ai') {
     const session=getCurrentSession(),visible=getVisibleMemories();
-    const selected=Array.isArray(change.ids)?change.ids.map(id=>getMemories()[id]).filter(Boolean):visible.filter(memory=>memory.scope===(change.scope||'character')&&(change.keys||[]).includes(memory.key));
+    const pool = actor === 'user' ? Object.values(getMemories()) : visible;
+    const selected = Array.isArray(change.ids)
+        ? [...new Set(change.ids)].map(id => pool.find(memory => memory.id === id))
+        : visible.filter(memory => memory.scope === (change.scope || 'character') && Array.isArray(change.keys) && change.keys.includes(memory.key));
+    if (selected.some(memory => !memory)) return null;
     if(selected.length<2)return null;
     if(selected.some(memory=>memory.locked))throw new Error('Locked memories cannot be consolidated. Unlock them first.');
     const first=selected[0],scopeKey=memory=>canonical([memory.scope,memory.scope!=='global'&&memory.charId,['chat','session'].includes(memory.scope)&&memory.chatId,memory.scope==='session'&&memory.sessionId,!!memory.temporary,memory.expiryChat,memory.expiresAtCount]);
@@ -781,5 +1020,5 @@ export function stageMemoryConsolidation(change,sourceMessageId,actor='ai') {
     const before=Object.fromEntries(selected.map(memory=>[memory.id,clone(memory)])),after=Object.fromEntries(selected.map(memory=>[memory.id,null]));
     after[first.id]={...clone(first),value:actor==='user'?change.value:[...new Set(selected.flatMap(memory=>memory.value.split('\n')).map(line=>line.trim()).filter(Boolean))].join('\n'),updatedAt:Date.now(),actor,consolidatedFrom:selected.map(memory=>memory.id)};
     const entry=recordChangeProposalEvent(session,{id,source:'memory',sourceMessageId:sourceMessageId||'',target:'Memory consolidation / '+first.key,preview:change.reason||'Merge duplicate facts without losing unique lines',reversible:true});
-    entry.actor=actor;entry.objectId=first.id;entry.undoData={kind:'batch',ids:selected.map(memory=>memory.id),before,after};entry.diffData=clone(entry.undoData);entry.sessionName=session.name;persistLocalJournalNow(session);return entry;
+    entry.actor=actor;entry.objectId=first.id;entry.undoData={kind:'batch',ids:selected.map(memory=>memory.id),before,after};entry.sessionName=session.name;persistLocalJournalNow(session);return entry;
 }

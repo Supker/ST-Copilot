@@ -1,5 +1,6 @@
+import { anchorHelp, selectionFor } from '../ui/ui-proposal-review.js';
 import { I } from '../constants.js';
-import { createProposalTemplate, createProposalItemTemplate } from '../ui/ui-proposal-template.js';
+import { createProposalTemplate, createProposalItemTemplate, populateProposalItemMeta } from '../ui/ui-proposal-template.js';
 import { resolvePromptEditingInstructions } from './feature-prompt-defaults.js';
 import { openTextDiffModal } from '../utils/util-diff.js';
 import { applyNativePromptChange, parseNativePromptChanges, validatePromptSettingsPatch } from '../utils/util-prompt-patch.js';
@@ -110,12 +111,18 @@ export function bindNativePromptReply(session, msg, snapshot, firstNewItem = 0) 
         if (index < firstNewItem || cards.some(card => card.index === index)) continue;
         const target = snapshot.rows.find(row => row.id === change.id);
         if (!target || snapshot.rows.filter(row => row.id === change.id).length !== 1) continue;
-        let after, patch;
+        let after, patch, anchorError;
         try {
             patch = change.settings ? validatePromptSettingsPatch(change.settings) : {};
             if (Object.keys(patch).length && !target.settings) continue;
-            after = applyNativePromptChange(target.content, change);
         } catch { continue; }
+        try { after = applyNativePromptChange(target.content, change); }
+        catch (error) {
+            if (!change.replacements.length && !change.operations?.some(op => op.target)) continue;
+            // Keep the captured source available for repairing a missed anchor.
+            after = target.content;
+            anchorError = error.message;
+        }
         const id = genId('native_prompt');
         const undo = { profileId: snapshot.profileId, presetName: snapshot.presetName, id: target.id, before: target.content, after };
         if (target.settings) {
@@ -127,7 +134,7 @@ export function bindNativePromptReply(session, msg, snapshot, firstNewItem = 0) 
         const preview = promptChangePreview(change);
         const entry = recordChangeProposalEvent(session, { id, source: 'native-prompt', sourceMessageId: msg.id,
             sourceSwipeIndex: msg.swipeIndex || 0, sourceSwipeId: swipeId, target: title, preview, diffData: undo });
-        cards.push({ id: entry.id, index, source: JSON.stringify(change), undo });
+        cards.push({ id: entry.id, index, source: JSON.stringify(change), undo, ...(anchorError ? { anchorError } : {}) });
     }
     if (cards.length) saveSessionsToMetadata();
 }
@@ -198,7 +205,7 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
     if (actions) body.insertBefore(frame, actions);
     else body.append(frame);
     const current = captureChangeTargetGuard();
-    const pendingIds = [];
+    const pendingIds = [], pendingCards = [];
     for (const [index, change] of items.entries()) {
         const signature = JSON.stringify(change), row = swipe?.nativePromptCards?.find(c => c.index === index && c.source === signature);
         const entry = row && getChangeJournal(session).find(e => e.id === row.id);
@@ -210,7 +217,6 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
         const { item: card, header: itemHeader, meta: itemMeta, actions } = createProposalItemTemplate('scp-lb-proposal-edit scp-native-prompt-card');
         card.dataset.for = msg.id;
         card.dataset.proposalId = entry?.id || '';
-        const title = document.createElement('span'); title.className = 'scp-lb-proposal-name scp-lb-pn-target'; title.textContent = entry?.target || change.id;
         const badge = document.createElement('div'); badge.className = 'scp-sp-hint';
         const preview = document.createElement('div'); preview.className = 'scp-lb-proposal-preview';
         const previewText = promptChangePreview(change);
@@ -229,18 +235,28 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
         }
         if (entry?.status === 'applied') card.className += ' scp-lb-item-applied';
         if (entry?.status === 'rejected') card.className += ' scp-lb-item-rejected';
-        itemMeta.append(el('span', 'Edit', 'scp-lb-proposal-action'), title, badge);
+        const actionMeta = change.content !== undefined && !change.replacements?.length
+            ? { label: 'Overwrite', icon: 'reset' }
+            : change.replacements?.length
+                ? { label: `Replace${change.replacements.length > 1 ? ` (${change.replacements.length})` : ''}`, icon: 'edit' }
+                : { label: 'Edit', icon: 'edit' };
+        populateProposalItemMeta(itemMeta, {
+            title: entry?.target || change.id,
+            action: actionMeta.label,
+            actionIcon: actionMeta.icon,
+            subtitleExtra: [badge],
+        });
         itemHeader.append(itemMeta, actions); card.append(itemHeader, preview); list.append(card);
-        const bound = sourceCurrent() && isValidNativePromptUndoData(row.undo);
+        const bound = sourceCurrent() && (row.anchorError || isValidNativePromptUndoData(row.undo));
         if (!bound) { badge.textContent = 'Read-only proposal. Request a new proposal for this prompt in the active preset.'; continue; }
-        badge.textContent = 'SillyTavern prompt · ' + (entry.persistence || entry.status);
+        badge.textContent = row.anchorError && entry.status === 'pending' ? row.anchorError : 'SillyTavern prompt · ' + (entry.persistence || entry.status);
         const diff = document.createElement('button'); diff.type = 'button'; diff.className = 'scp-lb-proposal-diff-btn'; diff.title = 'View diff'; diff.setAttribute('aria-label', 'View diff'); diff.innerHTML = I.diff;
         diff.addEventListener('click', () => openTextDiffModal(entry.target, row.undo.beforeSettings ? JSON.stringify(row.undo.beforeSettings, null, 2) : row.undo.before, row.undo.afterSettings ? JSON.stringify(row.undo.afterSettings, null, 2) : row.undo.after));
         if (entry.status !== 'pending' || entry.applyPending || entry.persistence || isChangeProposalOperationLive(entry)) {
             actions.append(diff);
             continue;
         }
-        pendingIds.push(entry.id);
+        pendingIds.push(entry.id); pendingCards.push(card);
         const apply = document.createElement('button'), reject = document.createElement('button');
         apply.type = reject.type = 'button'; apply.className = 'menu_button scp-lb-proposal-item-manual scp-lb-proposal-item-apply'; reject.className = 'scp-lb-proposal-item-reject';
         apply.textContent = 'Apply'; apply.title = 'Apply and keep a local snapshot for Undo.'; reject.textContent = '✕'; reject.title = 'Reject this change'; reject.setAttribute('aria-label', 'Reject this change');
@@ -260,25 +276,75 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
         edit.addEventListener('click', () => {
             if (!canUse() || isChangeProposalOperationLive(entry)) return;
             const existing = card.querySelector('.scp-native-prompt-editor');
-            if (existing) { existing.remove(); return; }
+            if (existing) { existing.remove(); apply.disabled = !!row.anchorError; return; }
+            apply.disabled = true;
             const panel = document.createElement('div'); panel.className = 'scp-lb-proposal-edit-panel scp-native-prompt-editor';
             const field = document.createElement('textarea'); field.className = 'scp-lb-pe-textarea'; field.rows = 8;
             field.value = row.undo.after; field.setAttribute('aria-label', 'Edit proposed prompt text');
             const save = document.createElement('button'), cancel = document.createElement('button');
             save.type = cancel.type = 'button'; save.className = cancel.className = 'scp-action-btn';
             save.textContent = 'Save proposal'; cancel.textContent = 'Cancel';
-            cancel.addEventListener('click', () => panel.remove());
+            cancel.addEventListener('click', () => { panel.remove(); apply.disabled = !!row.anchorError; });
+            const draft = structuredClone(change);
+            const status = el('div', '', 'scp-sp-hint');
+            status.setAttribute('role', 'status');
+            let generated = row.undo.after;
+            function updatePreview() {
+                try {
+                    generated = applyNativePromptChange(row.undo.before, draft);
+                    field.value = generated;
+                    field.disabled = save.disabled = false;
+                    status.textContent = '';
+                } catch (error) {
+                    status.textContent = error.message;
+                    field.value = '';
+                    field.disabled = save.disabled = true;
+                }
+            }
+            const anchors = [];
+            // Editing the final text converts the patch to full content. Rebuilding
+            // from anchors at that point would silently discard the user's draft.
+            field.addEventListener('input', () => {
+                if (!anchors.length) return;
+                const manual = field.value !== generated;
+                for (let i = 1; i < anchors.length; i += 2) anchors[i].disabled = manual;
+                for (const button of panel.querySelectorAll('.scp-review-link')) button.disabled = manual;
+                for (const choices of panel.querySelectorAll('.scp-anchor-results')) choices.replaceChildren();
+                status.textContent = manual
+                    ? 'Saving will replace the full prompt. Undo your text edits to adjust anchors again.'
+                    : '';
+            });
+            for (const [i, op] of (draft.operations || draft.replacements).entries()) {
+                const key = op.target !== undefined ? 'target' : 'find';
+                if (op[key] === undefined) continue;
+                const anchor = document.createElement('textarea');
+                anchor.className = 'scp-lb-pe-textarea scp-native-prompt-anchor';
+                anchor.value = op[key]; anchor.rows = 2;
+                const label = 'Anchor ' + (i + 1) + ' · ' + (op.type || 'replace').replaceAll('_', ' ');
+                anchor.setAttribute('aria-label', label);
+                anchor.addEventListener('input', () => { op[key] = anchor.value; updatePreview(); });
+                anchors.push(el('label', label), anchor);
+            }
+            if (row.anchorError) updatePreview();
             save.addEventListener('click', async () => {
-                if (!canUse() || isChangeProposalOperationLive(entry)) return;
-                save.disabled = true;
-                if (!await transitionChangeProposalEvent(session, entry.id, 'rejected') || !sourceCurrent()) { save.disabled = false; return; }
+                if (!canUse() || save.disabled || isChangeProposalOperationLive(entry)) return;
+                const revised = field.value === generated ? draft : row.undo.beforeSettings
+                    ? { id: change.id, replacements: [], settings: { ...change.settings, content: field.value } }
+                    : { id: change.id, replacements: [], operations: [{ type: 'full_content', text: field.value }] };
+                try {
+                    const content = applyNativePromptChange(row.undo.before, revised);
+                    if (content === row.undo.before && sameCanonicalJson(row.undo.beforeSettings, row.undo.afterSettings)) throw new Error('The proposal does not change the prompt.');
+                } catch (error) { status.textContent = error.message; return; }
                 let offset = 0;
                 const block = readNativePromptBlocks(msg.content).find(block => {
                     if (index < offset + block.changes.length) return true;
                     offset += block.changes.length; return false;
                 });
                 if (!block) return;
-                block.changes[index - offset] = { id: change.id, replacements: [], settings: { ...change.settings, content: field.value } };
+                save.disabled = true;
+                const previous = msg.content;
+                if (!await transitionChangeProposalEvent(session, entry.id, 'rejected') || !sourceCurrent() || previous !== msg.content) { save.disabled = false; return; }
+                block.changes[index - offset] = revised;
                 const text = '```prompt-changes\n' + JSON.stringify({ changes: block.changes }, null, 2).replace(/`/g, '\\u0060') + '\n```';
                 msg.content = swipe.content = msg.content.slice(0, block.start) + text + msg.content.slice(block.end);
                 swipe.nativePromptCards = swipe.nativePromptCards.filter(item => item !== row);
@@ -286,8 +352,17 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
                     rows: [{ id: row.undo.id, name: row.undo.beforeSettings?.name || change.id, content: row.undo.before, settings: row.undo.beforeSettings }] });
                 refresh();
             });
-            panel.append(el('label', 'Proposed text'), field, save, cancel); card.append(panel); field.focus();
+            panel.append(el('label', 'Proposed text'), field);
+            for (let i = 1; i < anchors.length; i += 2) {
+                panel.append(anchors[i-1], anchors[i]);
+                anchorHelp(panel, anchors[i], () => row.undo.before);
+            }
+            panel.append(status, save, cancel);
+            card.append(panel);
+            (row.anchorError ? anchors[1] : field)?.focus();
         });
+        apply.disabled = !!row.anchorError;
+        diff.disabled = !!row.anchorError;
         actions.append(edit, diff, apply, reject);
         const rejectAction = async () => {
             if (!canUse() || isChangeProposalOperationLive(entry)) return;
@@ -298,6 +373,7 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
         reject.addEventListener('click', rejectAction);
         const applyAction = async () => {
             if (!canUse() || isChangeProposalOperationLive(entry)) return;
+            if (apply.disabled || row.anchorError) return;
             const allowed = () => sourceCurrent() && getEffectiveSettings(session).nativePromptProposals !== false;
             if (!allowed() || inspectNativePrompt(row.undo) !== 'before') { badge.textContent = 'The preset, prompt text, or proposal setting changed. Request a fresh edit.'; return; }
             apply.disabled = reject.disabled = true;
@@ -328,12 +404,17 @@ export function renderNativePromptReview(msg, wrap, session = getActiveSession(f
         for (const [label, method, outcome, className] of [['Apply All', '_applyProposal', 'applied', 'scp-lb-proposal-apply'], ['Reject All', '_rejectProposal', 'rejected', 'scp-lb-proposal-reject']]) {
             const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.className = className;
             button.disabled = nativeBatchSessions.has(session);
+            const selection = outcome === 'applied' ? selectionFor(pendingCards, () => true, button) : null;
             const runBatch = async () => {
                 if (nativeBatchSessions.has(session)) return;
+                if (body.querySelector('.scp-native-prompt-editor')) {
+                    toastr.warning('Save or cancel the open prompt edit first.');
+                    return;
+                }
                 nativeBatchSessions.add(session);
                 footer.querySelectorAll('button').forEach(button => { button.disabled = true; });
                 try {
-                    for (const id of pendingIds) {
+                    for (const id of pendingIds.filter((_, i) => !selection || selection.includes(i))) {
                         if (!current()) break;
                         const target = [...body.querySelectorAll('.scp-native-prompt-card')].find(card => card.dataset.proposalId === id);
                         if (!target?.[method]) continue;

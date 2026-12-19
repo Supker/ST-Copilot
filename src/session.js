@@ -1,4 +1,12 @@
-import { createLocalJournalStore } from './features/feature-local-journal.js';
+import { snapshotPlan, compactSnapshots } from './features/feature-journal-policy.js';
+import {
+    createLocalJournalStore,
+    createIndexedDbJournalStore,
+    isIndexedDbJournalAvailable,
+    deleteLocalJournalKey,
+    migrateLocalStorageJournalsToIdb,
+    JOURNAL_KEY_PREFIX,
+} from './features/feature-local-journal.js';
 import { activeEditablePromptNames } from './features/feature-native-prompts.js';
 import { DEFAULT_PROMPT_EDITING_INSTRUCTIONS, migratePromptEditingInstructions } from './features/feature-prompt-defaults.js';
 import {
@@ -29,134 +37,150 @@ function restoreUiPreferences(settings) {
 export const DEFAULT_CONTEXT_ACKNOWLEDGEMENT = 'Understood. I have reviewed the current roleplay context. How can I help?';
 
 // ─── Settings ───────────────────────────────────────────────────────────────
+const DEFAULT_SETTINGS_SCALARS = Object.freeze({
+    enabled: true,
+    performanceMode: false,
+    windowVisible: false,
+    minimized: false,
+    windowX: null, windowY: null,
+    iconX: null, iconY: null,
+    windowW: 440, windowH: 600,
+    opacity: 95,
+    hotkey: 'Alt+Shift+C',
+    hotkeyEnabled: true,
+    searchHotkey: 'Ctrl+F',
+    searchHotkeyEnabled: true,
+    commandPaletteHotkey: 'Alt+Shift+P',
+    commandPaletteHotkeyEnabled: true,
+    requireMemoryApproval: false,
+    contextDepth: 15,
+    contextAcknowledgementEnabled: true,
+    contextAcknowledgementText: DEFAULT_CONTEXT_ACKNOWLEDGEMENT,
+    localHistoryLimit: 50,
+    connectionSource: 'default',
+    connectionProfileId: '',
+    customUrl: 'http://localhost:5000/v1',
+    customKey: '',
+    customModel: '',
+    maxTokens: 8048,
+    includeSystemPrompt: false,
+    nativePromptProposals: true,
+    promptProposalGuidance: '',
+    includeAuthorsNote: true,
+    includeCharacterCard: true,
+    includeUserPersonality: true,
+    includeAlternateSwipes: false,
+    systemPrompt: '',
+    memoryManagePrompt: '',
+    activeProfile: '',
+    activeThemeProfile: '',
+    lorebookEnabled: true,
+    lorebookAutoKeyword: true,
+    lorebookAIManageEnabled: true,
+    lorebookManagePrompt: '',
+    lorebookSTScanDepth: 5,
+    lorebookCopilotScanDepth: 6,
+    floatingIconPersistent: false,
+    reasoningTrimStrings: '',
+    ghostModeOpacity: 15,
+    ghostModeHotkey: 'Alt+Shift+G',
+    ghostModeHotkeyEnabled: true,
+    quickPromptsVisible: false,
+    activeQuickPromptSet: '',
+    changelogAutoShow: true,
+    lastSeenVersion: '',
+    forceStreaming: 'auto',
+    thinkingEffort: 'inherit',
+    applyRegexToContext: true,
+    charEditAIEnabled: true,
+    charEditPrompt: '',
+    completionSound: 'none',
+    completionSoundVolume: 80,
+    completionSoundOnlyWhenUnfocused: false,
+    wobbleWindow: false,
+    chatEditAIEnabled: true,
+    chatEditPrompt: '',
+    windowBgUrl: '',
+    windowBgDim: 50,
+    windowBgType: 'none',
+    pickerPreviewLines: 1,
+    pickerPreviewLastLines: 0,
+    imageAnalysisMode: 'direct',
+    memoryEnabled: true,
+    memoryInject: true,
+    memoryScope: 'global',
+    memoryTag: 'memory-update',
+    memoryNotify: true,
+    toolsEnabled: true,
+    toolsThinking: false,
+    toolsMaxRounds: 5,
+    toolsEnabled_search_chat: true,
+    toolsEnabled_get_chat_messages: true,
+    toolsEnabled_search_lorebook: true,
+    toolsEnabled_get_lorebook_entry: true,
+    toolsEnabled_get_lorebooks: true,
+    toolsEnabled_ask_user: true,
+    toolsEnabled_get_char_info: true,
+    toolsEnabled_get_chat_stats: true,
+    toolsEnabled_get_recent_messages: true,
+    includeSummaryception: true,
+    useAspectEvolutia: true,
+    autoExpandMacros: false,
+    includeHiddenMessages: false,
+    stripCreatorNotesHtml: true,
+    hideRoleplayMessagePins: false,
+});
+
+const DEFAULT_SETTINGS_SCALAR_ENTRIES = Object.entries(DEFAULT_SETTINGS_SCALARS);
+const DEFAULT_SETTINGS_FACTORIES = [
+    ['contextPins', () => []],
+    ['sessionTags', () => ({})],
+    ['stPromptControls', () => ({})],
+    ['profiles', () => ({})],
+    ['profileBindings', () => ({})],
+    ['customTheme', () => ({ ...THEME_PRESETS.default })],
+    ['savedThemes', () => ({})],
+    ['sessions', () => ({})],
+    ['lorebookSelectedBooks', () => []],
+    ['lorebookEntryOverrides', () => ({})],
+    ['quickPrompts', () => [
+        { id: 'qp_d1', label: 'Analyze', icon: 'search', text: 'Analyze the current scene and character motivations in detail.' },
+        { id: 'qp_d2', label: 'Ideas', icon: 'idea', text: 'Give me 3 creative plot twist ideas for the current scene.' },
+        { id: 'qp_d3', label: 'Summary', icon: 'list', text: 'Summarize everything that has happened in the roleplay so far.' },
+        { id: 'qp_d4', label: 'Feelings', icon: 'thought', text: 'What is {{char}} likely feeling right now and why?' },
+        { id: 'qp_d5', label: 'Next?', icon: 'target', text: 'What are the most interesting directions the story could go next?' },
+    ]],
+    ['quickPromptSets', () => ({})],
+    ['promptPresets', () => ({})],
+    ['stats', () => ({ g: {}, c: {}, ch: {} })],
+    ['starredMessages', () => ({})],
+    ['charEditFields', () => ({
+        tags: true, description: true, personality: true,
+        scenario: true, first_mes: true, mes_example: true,
+        alternate_greetings: false, authors_note: true, creator_notes: false,
+        system_prompt: true, post_history_instructions: true, name: false,
+    })],
+    ['altGreetingIndices', () => []],
+    ['lorebookExcludedBooks', () => []],
+    ['attachedFiles', () => []],
+    ['memories', () => ({})],
+];
+const _qpIconsMigrated = new WeakSet();
+
 export function getSettings() {
     const ctx = SillyTavern.getContext();
     const { extensionSettings } = ctx;
     if (!extensionSettings[EXT_NAME]) extensionSettings[EXT_NAME] = {};
     const s = extensionSettings[EXT_NAME];
     restoreUiPreferences(s);
-    const defaults = {
-        enabled: true,
-        performanceMode: false,
-        windowVisible: false,
-        minimized: false,
-        windowX: null, windowY: null,
-        iconX: null, iconY: null,
-        windowW: 440, windowH: 600,
-        opacity: 95,
-        hotkey: 'Alt+Shift+C',
-        hotkeyEnabled: true,
-        searchHotkey: 'Ctrl+F',
-        searchHotkeyEnabled: true,
-        commandPaletteHotkey: 'Alt+Shift+P',
-        commandPaletteHotkeyEnabled: true,
-        requireMemoryApproval: false,
-        contextPins: [],
-        sessionTags: {},
-        contextDepth: 15,
-        contextAcknowledgementEnabled: true,
-        contextAcknowledgementText: DEFAULT_CONTEXT_ACKNOWLEDGEMENT,
-        localHistoryLimit: 50,
-        connectionSource: 'default',
-        connectionProfileId: '',
-        customUrl: 'http://localhost:5000/v1',
-        customKey: '',
-        customModel: '',
-        maxTokens: 8048,
-        includeSystemPrompt: false,
-        nativePromptProposals: true,
-        promptProposalGuidance: '',
-        stPromptControls: {},
-        includeAuthorsNote: true,
-        includeCharacterCard: true,
-        includeUserPersonality: true,
-        includeAlternateSwipes: false,
-        systemPrompt: '',
-        memoryManagePrompt: '',
-        profiles: {},
-        activeProfile: '',
-        profileBindings: {},
-        customTheme: { ...THEME_PRESETS.default },
-        savedThemes: {},
-        activeThemeProfile: '',
-        sessions: {},
-        lorebookEnabled: true,
-        lorebookAutoKeyword: true,
-        lorebookSelectedBooks: [],
-        lorebookEntryOverrides: {},
-        lorebookAIManageEnabled: true,
-        lorebookManagePrompt: '',
-        lorebookSTScanDepth: 5,
-        lorebookCopilotScanDepth: 6,
-        floatingIconPersistent: false,
-        reasoningTrimStrings: '',
-        ghostModeOpacity: 15,
-        ghostModeHotkey: 'Alt+Shift+G',
-        ghostModeHotkeyEnabled: true,
-        quickPromptsVisible: false,
-        quickPrompts: [
-            { id: 'qp_d1', label: 'Analyze', icon: 'search', text: 'Analyze the current scene and character motivations in detail.' },
-            { id: 'qp_d2', label: 'Ideas', icon: 'idea', text: 'Give me 3 creative plot twist ideas for the current scene.' },
-            { id: 'qp_d3', label: 'Summary', icon: 'list', text: 'Summarize everything that has happened in the roleplay so far.' },
-            { id: 'qp_d4', label: 'Feelings', icon: 'thought', text: 'What is {{char}} likely feeling right now and why?' },
-            { id: 'qp_d5', label: 'Next?', icon: 'target', text: 'What are the most interesting directions the story could go next?' },
-        ],
-        quickPromptSets: {},
-        activeQuickPromptSet: '',
-        promptPresets: {},
-        stats: { g:{}, c:{}, ch:{} },
-        changelogAutoShow: true,
-        lastSeenVersion: '',
-        starredMessages: {},
-        forceStreaming: 'auto',
-        applyRegexToContext: true,
-        charEditAIEnabled: true,
-        charEditPrompt: '',
-        charEditFields: {
-            tags: true, description: true, personality: true,
-            scenario: true, first_mes: true, mes_example: true,
-            alternate_greetings: false, authors_note: true, creator_notes: false,
-            system_prompt: true, post_history_instructions: true, name: false,
-        },
-        completionSound: 'none',
-        completionSoundVolume: 80,
-        completionSoundOnlyWhenUnfocused: false,
-        wobbleWindow: false,
-        altGreetingIndices: [],
-        chatEditAIEnabled: true,
-        chatEditPrompt: '',
-        lorebookExcludedBooks: [],
-        windowBgUrl: '',
-        windowBgDim: 50,
-        windowBgType: 'none',
-        pickerPreviewLines: 1,
-        pickerPreviewLastLines: 0,
-        imageAnalysisMode: 'direct',
-        attachedFiles: [],
-        memoryEnabled: true,
-        memoryInject: true,
-        memoryScope: 'global',
-        memoryTag: 'memory-update',
-        memoryNotify: true,
-        memories: {},
-        toolsEnabled: true,
-        toolsThinking: false,
-        toolsMaxRounds: 5,
-        toolsEnabled_search_chat: true,
-        toolsEnabled_search_lorebook: true,
-        toolsEnabled_get_lorebooks: true,
-        toolsEnabled_ask_user: true,
-        toolsEnabled_get_char_info: true,
-        toolsEnabled_get_chat_stats: true,
-        toolsEnabled_get_recent_messages: true,
-        includeSummaryception: true,
-        useAspectEvolutia: true,
-        autoExpandMacros: false,
-        includeHiddenMessages: false,
-    };
     if (s.charEditFields && s.charEditFields.creator_notes === undefined) s.charEditFields.creator_notes = false;
-    for (const [k, v] of Object.entries(defaults)) {
+    for (let i = 0; i < DEFAULT_SETTINGS_SCALAR_ENTRIES.length; i++) {
+        const [k, v] = DEFAULT_SETTINGS_SCALAR_ENTRIES[i];
         if (s[k] === undefined) s[k] = v;
+    }
+    for (let i = 0; i < DEFAULT_SETTINGS_FACTORIES.length; i++) {
+        const [k, factory] = DEFAULT_SETTINGS_FACTORIES[i];
+        if (s[k] === undefined) s[k] = factory();
     }
     let promptGuidanceChanged = false;
     if (!s.promptEditingInstructionsV3) {
@@ -183,7 +207,12 @@ export function getSettings() {
         s.promptEditingXmlV3 = true;
     }
     if (!_promptMigrationDone) { _promptMigrationDone = true; _migrateDefaultPrompts(s); }
-    if (migrateQuickPromptIcons(s) || promptGuidanceChanged) {
+    let iconsChanged = false;
+    if (!_qpIconsMigrated.has(s)) {
+        _qpIconsMigrated.add(s);
+        iconsChanged = migrateQuickPromptIcons(s);
+    }
+    if (iconsChanged || promptGuidanceChanged) {
         try { ctx.saveSettingsDebounced?.(); } catch (_) {}
     }
     return s;
@@ -1121,7 +1150,7 @@ function _validBucket(bucket) {
         (item.sendAsText === undefined || typeof item.sendAsText === 'boolean') &&
         (!item.sendAsText || typeof item.textContent === 'string') &&
         (!item.isImage || imageDataUrl(item.dataUrl));
-    const stringOverrides = ['connectionSource', 'connectionProfileId', 'customUrl', 'customKey', 'customModel', 'systemPrompt', 'memoryManagePrompt', 'lorebookManagePrompt', 'charEditPrompt', 'chatEditPrompt', 'reasoningTrimStrings'];
+    const stringOverrides = ['thinkingEffort', 'connectionSource', 'connectionProfileId', 'customUrl', 'customKey', 'customModel', 'systemPrompt', 'memoryManagePrompt', 'lorebookManagePrompt', 'charEditPrompt', 'chatEditPrompt', 'reasoningTrimStrings'];
     const proposal = value => object(value) && ['id', 'status', 'targetId', 'targetKey', 'targetKind', 'beforeText', 'expectedRevision', 'sourceRevision'].every(key => optionalString(value[key])) &&
         (value.replacements === undefined || (objects(value.replacements) && value.replacements.every(item => typeof item.find === 'string' && typeof item.replace === 'string')));
     const journal = value => object(value) && typeof value.id === 'string' && value.id.length > 0 &&
@@ -1722,7 +1751,7 @@ export async function forgetMissingSessionLink(fileId = _currentSessionFileId, {
     const confirmedDeleted = failure?.deletedConfirmed === true;
     if (!owner || !current()) return { status: 'stale' };
     if (!forceDetach) {
-        if ((!confirmedDeleted && !pendingMissing && failure?.kind !== 'conflict') || (!confirmedDeleted && !pendingMissing &&
+        if ((!confirmedDeleted && !pendingMissing && !['conflict', 'unavailable'].includes(failure?.kind)) || (!confirmedDeleted && !pendingMissing &&
             (ctx.chatMetadata?.st_copilot?.format !== 'v4' || ctx.chatMetadata.st_copilot.chat_id !== chatId ||
                 ctx.chatMetadata.st_copilot.file_id !== fileId))) return { status: 'stale' };
         if (!confirmedDeleted) {
@@ -2086,22 +2115,28 @@ function _applyLoadedState({ fileId, bucket, onDisk, chatId, identity }) {
 
 // Older v4 writers omitted the file owner. Only a direct persisted chat link
 // and matching legacy chat reference qualify for automatic copy-on-upgrade.
-async function hasDirectLegacyLink(ctx, owner, chatId, fileId) {
+async function checkDirectLegacyLink(ctx, owner, chatId, fileId) {
     try {
         const response = await fetch('/api/chats/recent', { method: 'POST', cache: 'no-store',
             headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify({ metadata: true }) });
-        if (!response.ok || response.redirected) return false;
+        if (!response.ok || response.redirected) return 'unavailable';
         const chats = await response.json();
-        if (!Array.isArray(chats)) return false;
+        if (!Array.isArray(chats)) return 'unavailable';
         const links = chats.filter(chat => chat?.chat_metadata?.st_copilot?.file_id === fileId);
-        if (links.length !== 1) return false;
+        if (links.length === 0) return 'unavailable';
+        if (links.length > 1) return 'ambiguous';
         const [link] = links;
         const pointer = link.chat_metadata.st_copilot;
         return pointer.format === 'v4' && pointer.chat_id === chatId &&
             link.file_name === chatId + '.jsonl' &&
-            (owner.type === 'group' ? String(link.group ?? '') === owner.id : link.avatar === owner.id);
-    } catch { return false; }
+            (owner.type === 'group' ? String(link.group ?? '') === owner.id : link.avatar === owner.id)
+            ? 'verified' : 'ambiguous';
+    } catch { return 'unavailable'; }
+}
+
+async function hasDirectLegacyLink(ctx, owner, chatId, fileId) {
+    return (await checkDirectLegacyLink(ctx, owner, chatId, fileId)) === 'verified';
 }
 
 export async function initChatBucket({ forceReset = false, expectedStorage = null, allowPublishedPointerRetry = false } = {}) {
@@ -2673,7 +2708,11 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
     if (meta && meta.file_id && meta.format === 'v4') {
         const priorCopy = _loadFailures.get(_failureKey(meta.file_id, identity));
         if ((priorCopy?.kind === 'copy' && (priorCopy.draft || priorCopy.destination)) || (priorCopy?.destination && priorCopy.kind === 'ownerless')) {
-            if (priorCopy.kind === 'copy' && priorCopy.running) await priorCopy.running;
+            if (priorCopy.running && (priorCopy.kind === 'copy' || priorCopy.kind === 'ownerless')) {
+                await priorCopy.running;
+                if (superseded()) return;
+                if (priorCopy.kind === 'ownerless') return;
+            }
             if (superseded()) return;
             blockLoad(meta.file_id, priorCopy.kind, priorCopy.draft, null, priorCopy.kind !== 'copy');
             if (priorCopy.kind === 'copy' && priorCopy.acked) {
@@ -2712,16 +2751,33 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             if (_uncertainWrites.has(meta.file_id)) toastr.warning('Session changes are not yet saved. Open the proposal to retry the save check.', EXT_DISPLAY, { timeOut: 15000 });
             return;
         }
+        const canSafeAutoForkV4 = (p, fileId) => {
+            if (!p || p.chat_id_reference !== chatId) return false;
+            if (p.file_id && p.file_id !== fileId) return false;
+            const currentOwner = _owner(ctx);
+            const isOwnerless = !p.owner || !p.file_id;
+            if (isOwnerless) return !_contradictsIdentity(p, currentOwner, chatId, fileId);
+            return p.owner?.type === 'character' && currentOwner?.type === 'character';
+        };
         if (meta.chat_id === chatId) {
             targetFileId = meta.file_id;
             const loaded = await readSessionFile(targetFileId, { expectedOwner: _owner(ctx), expectedChatId: chatId });
             if (superseded()) return;
             if (loaded.kind === 'missing') {
+                const priorFailure = _loadFailures.get(_failureKey(targetFileId, identity));
+                if (priorFailure?.deletedConfirmed === true || priorFailure?.publishedPointerMissing === true || priorFailure?.draft) {
+                    blockLoad(targetFileId, priorFailure.kind || 'missing', priorFailure.draft || null, null, true, 'v4-missing');
+                    return;
+                }
                 startFreshOnMissing(targetFileId, 'v4-missing');
                 return;
             }
             if (loaded.kind === 'conflict' && loaded.payload) {
-                await autoForkPayload(targetFileId, loaded.payload, null, 'v4-identity-mismatch');
+                if (canSafeAutoForkV4(loaded.payload, targetFileId)) {
+                    await autoForkPayload(targetFileId, loaded.payload, null, 'v4-identity-mismatch');
+                } else {
+                    blockLoad(targetFileId, 'conflict', null, null, true, 'v4-conflict');
+                }
                 return;
             }
             if (loaded.kind !== 'file') {
@@ -2730,7 +2786,37 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             }
             payload = loaded.payload;
             if (payload.chat_id_reference !== chatId || _contradictsIdentity(payload, _owner(ctx), chatId, targetFileId) || !payload.owner || !payload.file_id || !_matchesOwner(payload, _owner(ctx), chatId, targetFileId)) {
-                await autoForkPayload(targetFileId, payload, null, !payload.owner || !payload.file_id ? 'v4-ownerless-upgrade' : 'v4-identity-mismatch');
+                if (!payload.owner || !payload.file_id) {
+                    if (!canSafeAutoForkV4(payload, targetFileId)) {
+                        blockLoad(targetFileId, 'conflict', null, null, true, 'v4-conflict');
+                        return;
+                    }
+                    const linkState = payload._version === 4 ? await checkDirectLegacyLink(ctx, _owner(ctx), chatId, targetFileId) : 'unavailable';
+                    if (superseded()) return;
+                    if (linkState === 'ambiguous') {
+                        blockLoad(targetFileId, 'ownerless', payload, null, true);
+                        return;
+                    }
+                    const hash = await _payloadFingerprint(payload);
+                    if (superseded()) return;
+                    blockLoad(targetFileId, 'ownerless', payload, null, false, 'v4-ownerless-upgrade');
+                    const migration = _loadFailures.get(_failureKey(targetFileId, identity));
+                    if (migration && getSessionRecoveryStatus()?.status === 'load-ownerless') {
+                        migration.draft = payload;
+                        migration.bucket = payload.bucket;
+                        migration.automaticSourceHash = hash;
+                        const result = await copyRecoverySession(targetFileId);
+                        if (!result?.bodyInstalled && !superseded()) {
+                            toastr.warning('Could not finish upgrading session storage. Open Sessions → Session files to retry. Your original file is preserved.', EXT_DISPLAY);
+                        }
+                    }
+                    return;
+                }
+                if (canSafeAutoForkV4(payload, targetFileId)) {
+                    await autoForkPayload(targetFileId, payload, null, 'v4-identity-mismatch');
+                } else {
+                    blockLoad(targetFileId, 'conflict', null, null, true, 'v4-conflict');
+                }
                 return;
             }
             if (payload) {
@@ -2756,7 +2842,7 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
                 startFreshOnMissing(meta.file_id, 'branch-parent-missing');
                 return;
             }
-            if ((parent.kind === 'file' || parent.kind === 'conflict') && parent.payload) {
+            if (parent.kind === 'file' && parent.payload) {
                 await autoForkPayload(meta.file_id, parent.payload, null, 'branch-auto-fork');
                 return;
             }
@@ -2791,6 +2877,11 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
                 blockLoad(meta.file_id, explicit.kind, null, null, true, 'legacy-v3-' + explicit.kind);
                 return;
             }
+            if (_contradictsIdentity(explicit.payload, _owner(ctx), chatId, meta.file_id)) {
+                _trustedBases.delete(targetFileId);
+                blockLoad(meta.file_id, 'conflict');
+                return;
+            }
             _trustedBases.delete(targetFileId);
             await autoForkPayload(meta.file_id, explicit.payload, null, 'legacy-v3-auto-fork');
             return;
@@ -2815,13 +2906,13 @@ export async function initChatBucket({ forceReset = false, expectedStorage = nul
             }
         }
         migrated = !!(payload && payload !== false);
+        if (migrated && _contradictsIdentity(payload, _owner(ctx), chatId, legacySourceId)) {
+            _trustedBases.delete(targetFileId); blockLoad(legacySourceId, 'conflict'); return;
+        }
         if (migrated && (!settingsSource || settingsSource.slot !== 'unified')) {
             _trustedBases.delete(targetFileId);
             await autoForkPayload(legacySourceId, payload, settingsSource, 'legacy-auto-fork');
             return;
-        }
-        if (migrated && _contradictsIdentity(payload, _owner(ctx), chatId, legacySourceId)) {
-            _trustedBases.delete(targetFileId); blockLoad(legacySourceId, 'conflict'); return;
         }
         if (migrated && !_matchesOwner(payload, _owner(ctx), chatId, legacySourceId)) {
             _trustedBases.delete(targetFileId); blockLoad(legacySourceId, 'ownerless', payload, settingsSource); return;
@@ -3007,6 +3098,7 @@ export function isValidNativePromptUndoData(data) {
 
 export function isValidCharacterUndoData(data) {
     if (!data || typeof data !== 'object' || typeof data.avatar !== 'string' || !data.avatar.trim()) return false;
+    if (data.field === 'name') return data.nameMode === 'display' && [data.before, data.after].every(name => typeof name === 'string' && name.trim() && name === name.trim() && name !== '.');
     const fields = ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions'];
     if (data.field === 'alternate_greetings') return [data.before, data.after].every(value => Array.isArray(value) && value.every(item => typeof item === 'string'));
     return fields.includes(data.field) && typeof data.before === 'string' && typeof data.after === 'string';
@@ -3073,9 +3165,24 @@ export function getChangeJournal(session = getActiveSession(false)) {
         try {
             // File pointers may change during session recovery; owner/chat/session identity does not.
             const identity = JSON.parse(getChatStorageIdentity()).slice(0, 3);
+            const key = JOURNAL_KEY_PREFIX + JSON.stringify([...identity, session.id]);
             const storage = globalThis.localStorage;
-            if (storage) {
-                const store = createLocalJournalStore(storage, 'st-copilot:journal:v1:' + JSON.stringify([...identity, session.id]));
+            if (isIndexedDbJournalAvailable()) {
+                void migrateLocalStorageJournalsToIdb();
+                const store = createIndexedDbJournalStore(key, storage || null);
+                const saved = store.read();
+                if (saved) {
+                    const entries = session.changeJournal ||= [];
+                    for (const entry of saved) {
+                        if (!entry || typeof entry.id !== 'string' || !['lorebook', 'character', 'chat-edit', 'native-prompt', 'memory', 'copilot-message'].includes(entry.source)) continue;
+                        const index = entries.findIndex(row => row.id === entry.id);
+                        if (index < 0) entries.push(entry);
+                        else if (!entries[index].readOnly && entry.updatedAt >= entries[index].updatedAt) entries[index] = entry;
+                    }
+                }
+                _localJournalStores.set(session, store);
+            } else if (storage) {
+                const store = createLocalJournalStore(storage, key);
                 const saved = store.read();
                 if (saved) {
                     const entries = session.changeJournal ||= [];
@@ -3093,15 +3200,46 @@ export function getChangeJournal(session = getActiveSession(false)) {
     return Array.isArray(session.changeJournal) ? session.changeJournal : [];
 }
 
+function enforceJournalPolicy(session) {
+    const policy = getSettings().journalPolicy;
+    if (!policy?.mb && !policy?.days) return () => {};
+    const plan = snapshotPlan(session.changeJournal || [], policy, Date.now(), isChangeProposalOperationLive);
+    return compactSnapshots(plan.expired);
+}
+
 export async function persistChangeJournal(session) {
+    getChangeJournal(session);
+    const restore = enforceJournalPolicy(session);
+    let ok = false;
+    try {
+        ok = await saveJournalRecords(session);
+        return ok;
+    } finally {
+        if (!ok) restore();
+    }
+}
+
+async function saveJournalRecords(session) {
     getChangeJournal(session);
     const store = _localJournalStores.get(session);
     if (!store) return commitBucketChanges(true); // Compatibility for hosts without browser storage.
     try {
+        if (store.isIndexedDb && typeof store.writeAsync === 'function') {
+            await store.writeAsync(session.changeJournal || []);
+            saveSessionsToMetadata();
+            return true;
+        }
         store.write(session.changeJournal || []);
         saveSessionsToMetadata(); // Retain the existing portable session-file copy as well.
         return true;
     } catch (error) {
+        _dbgAdd('JOURNAL_SAVE_FAILED', { name: error?.name || 'Error', message: error?.message || String(error) });
+        // A full localStorage must not prevent edits when the portable
+        // session file can confirm the same undo record. Never bypass a
+        // concurrent-tab conflict, malformed history or an unconfirmed save.
+        if (['QuotaExceededError', 'NS_ERROR_DOM_QUOTA_REACHED'].includes(error?.name)) {
+            return await commitBucketChanges(true) === true;
+        }
         console.warn('[ST-Copilot] Local journal save failed:', error);
         return false;
     }
@@ -3109,8 +3247,28 @@ export async function persistChangeJournal(session) {
 
 export function persistLocalJournalNow(session) {
     getChangeJournal(session);
-    const store=_localJournalStores.get(session);
-    if(store)store.write(session.changeJournal||[]);
+    const store = _localJournalStores.get(session);
+    const restore = enforceJournalPolicy(session);
+    try {
+        if (store) {
+            if (store.isIndexedDb) {
+                // Updates mirror synchronously and persists asynchronously to IndexedDB.
+                const writePromise = store.write(session.changeJournal || []);
+                if (writePromise?.catch) {
+                    writePromise.catch(err => {
+                        _dbgAdd('JOURNAL_SAVE_FAILED', { name: err?.name || 'Error', message: err?.message || String(err) });
+                        console.warn('[ST-Copilot] IndexedDB journal save failed:', err);
+                    });
+                }
+            } else {
+                store.write(session.changeJournal || []);
+            }
+        }
+    } catch (error) {
+        _dbgAdd('JOURNAL_SAVE_FAILED', { name: error?.name || 'Error', message: error?.message || String(error) });
+        restore();
+        throw error;
+    }
     saveSessionsToMetadata();
 }
 
@@ -3249,15 +3407,22 @@ export async function transitionChangeProposalEvent(session, proposalId, status,
         }
     }
     if (status === 'applied' && before.status === 'pending' && entry.undoData) {
-        const data = entry.undoData;
-        const historicalBefore = entry.source === 'lorebook' ? data.beforeEntry : data.beforeSettings ?? data.before;
-        const historicalAfter = entry.source === 'lorebook' ? data.afterEntry : data.afterSettings ?? data.after;
-        if (historicalBefore !== undefined && historicalAfter !== undefined) {
-            entry.historical = { before: structuredClone(historicalBefore), after: structuredClone(historicalAfter) };
+        if (entry.source === 'chat-edit') {
+            entry.undoData = _copyPayload(entry.undoData);
+        } else {
+            const data = entry.undoData;
+            const historicalBefore = entry.source === 'lorebook' ? data.beforeEntry : data.beforeSettings ?? data.before;
+            const historicalAfter = entry.source === 'lorebook' ? data.afterEntry : data.afterSettings ?? data.after;
+            if (historicalBefore !== undefined && historicalAfter !== undefined) {
+                entry.historical = { before: structuredClone(historicalBefore), after: structuredClone(historicalAfter) };
+            }
         }
     }
     entry.history ||= [];
     entry.history.push(_journalEvent(status));
+    if (status === 'applied' && before.status === 'pending' && getSettings().journalPolicy?.undo === false) {
+        compactSnapshots([entry], 'Undo was off when this change was applied.');
+    }
     const rejected = status === 'rejected' ? _copyPayload(entry) : null;
     const saved = await persistChangeJournal(session).finally(() => {
         if (rejected) _journalRejectWrites.delete(fileId);
@@ -3621,8 +3786,16 @@ export function deleteCurrentSession() {
     const bucket = getChatBucket();
     if (!bucket.sessions.length) return createSession();
     const deletedId = bucket.activeSessionId;
+    const deletedSession = bucket.sessions.find(s => s.id === deletedId);
     bucket.sessions = bucket.sessions.filter(s => s.id !== bucket.activeSessionId);
     bucket.activeSessionId = bucket.sessions.length ? bucket.sessions[bucket.sessions.length - 1].id : null;
+    if (deletedId) {
+        try {
+            const identity = JSON.parse(getChatStorageIdentity()).slice(0, 3);
+            deleteLocalJournalKey(JOURNAL_KEY_PREFIX + JSON.stringify([...identity, deletedId]));
+        } catch (_) {}
+        if (deletedSession) _localJournalStores.delete(deletedSession);
+    }
     _activationGeneration++;
     saveSessionsToMetadata();
     _dbgAdd('SESSION_DELETED', { id: deletedId });
@@ -3667,20 +3840,59 @@ export function updateMessage(session, msgId, newContent) {
     if (msg) { msg.content = newContent; saveSessionsToMetadata(); }
 }
 
+export function pruneOrphanedJournalEntries(session, { deletedMessageIds = null } = {}) {
+    if (!session || !Array.isArray(session.changeJournal) || !session.changeJournal.length) return 0;
+    const msgSet = Array.isArray(deletedMessageIds) ? new Set(deletedMessageIds.filter(Boolean)) : null;
+    const reconcileAll = !msgSet;
+
+    let liveMsgIds = null;
+    if (reconcileAll) {
+        if (!Array.isArray(session.messages)) return 0;
+        liveMsgIds = new Set(session.messages.map(m => m?.id).filter(Boolean));
+    }
+
+    const before = session.changeJournal.length;
+    session.changeJournal = session.changeJournal.filter(entry => {
+        if (!entry || !entry.sourceMessageId) return true;
+        if (entry.applyPending || entry.replayPending || isChangeProposalOperationLive(entry)) return true;
+        if (msgSet && msgSet.has(entry.sourceMessageId)) return false;
+        if (reconcileAll && !liveMsgIds.has(entry.sourceMessageId)) return false;
+        return true;
+    });
+
+    const removed = before - session.changeJournal.length;
+    if (removed > 0) {
+        try { persistLocalJournalNow(session); } catch (_) {}
+    }
+    return removed;
+}
+
 export function truncateAfter(session, msgId) {
     const idx = session.messages.findIndex(m => m.id === msgId);
-    if (idx !== -1) { session.messages.splice(idx + 1); saveSessionsToMetadata(); }
+    if (idx !== -1) {
+        const removed = session.messages.splice(idx + 1);
+        pruneOrphanedJournalEntries(session, { deletedMessageIds: removed.map(m => m.id) });
+        saveSessionsToMetadata();
+    }
 }
 
 export function deleteMsg(session, msgId) {
     if (typeof msgId !== 'string' || !msgId) return;
     const idx = session.messages.findIndex(m => m.id === msgId);
-    if (idx !== -1) { session.messages.splice(idx, 1); saveSessionsToMetadata(); }
+    if (idx !== -1) {
+        session.messages.splice(idx, 1);
+        pruneOrphanedJournalEntries(session, { deletedMessageIds: [msgId] });
+        saveSessionsToMetadata();
+    }
 }
 
 export function truncateFrom(session, msgId) {
     const idx = session.messages.findIndex(m => m.id === msgId);
-    if (idx !== -1) { session.messages.splice(idx); saveSessionsToMetadata(); }
+    if (idx !== -1) {
+        const removed = session.messages.splice(idx);
+        pruneOrphanedJournalEntries(session, { deletedMessageIds: removed.map(m => m.id) });
+        saveSessionsToMetadata();
+    }
 }
 
 // ─── Macro Expansion Helper ────────────────────────────────────────────────
@@ -3752,7 +3964,7 @@ function _isProtectedPromptMacro(inner) {
     return false;
 }
 
-function _maskProtectedPromptMacros(text) {
+function _maskProtectedPromptMacros(text, keepNames) {
     const protectedTokens = [];
     let out = '';
     let i = 0;
@@ -3768,7 +3980,7 @@ function _maskProtectedPromptMacros(text) {
             if (depth === 0) {
                 const rawToken = text.slice(i, j);
                 const inner = text.slice(i + 2, j - 2);
-                if (_isProtectedPromptMacro(inner)) {
+                if (_isProtectedPromptMacro(inner) || (keepNames && /^(user|char)$/i.test(inner.trim()))) {
                     const sentinel = `\uE000SCP_PM_${protectedTokens.length}\uE001`;
                     protectedTokens.push({ sentinel, rawToken });
                     out += sentinel;
@@ -3785,11 +3997,11 @@ function _maskProtectedPromptMacros(text) {
     return { masked: out, protectedTokens };
 }
 
-export function expandReadOnlyPromptMacros(text, { settings = null, previewState = null } = {}) {
+export function expandReadOnlyPromptMacros(text, { settings = null, previewState = null, keepNames = false } = {}) {
     if (!text || typeof text !== 'string' || !text.includes('{{')) return text;
     if (!settings?.autoExpandMacros) return text;
 
-    const { masked, protectedTokens } = _maskProtectedPromptMacros(text);
+    const { masked, protectedTokens } = _maskProtectedPromptMacros(text, keepNames);
     if (!masked.includes('{{')) return text;
 
     const restore = str => {

@@ -60,7 +60,7 @@
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-enabled"><span>Enable ST-Copilot</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-icon-persistent"><span>Always show floating icon</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-wobble-window"><span>Wobbly window drag <span class="scp-sp-hint">(jelly physics on move)</span></span></label>
-          <label class="scp-sp-check" title="Disables heavy visual effects like blur, advanced shadows, and 3D animations to save CPU on low-end devices."><input type="checkbox" id="scp-sp-perf-mode"><span>Low Performance Mode (Save CPU)</span></label>
+          <label class="scp-sp-check" title="Disables all blur/backdrop filters, CSS animations & transitions, heavy shadows, video backgrounds, and throttles streaming redraws & DOM scanning for low-end devices."><input type="checkbox" id="scp-sp-perf-mode"><span>Low Performance Mode (Save CPU)</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-changelog-auto"><span>Show changelog on update</span></label>
           <button class="scp-action-btn" id="scp-sp-open-changelog" style="margin-top:4px;align-self:flex-start">${I.starFill}<span>What's New</span></button>
           <button type="button" class="scp-action-btn scp-start-tutorial" style="margin-top:4px;align-self:flex-start"><i class="fa-solid fa-compass"></i><span>Start tutorial</span></button>
@@ -154,6 +154,19 @@
               <input type="text" class="scp-sp-input" id="scp-sp-custom-model" placeholder="e.g. llama3">
             </div>
           </div>
+          <div class="scp-sp-field">
+            <label class="scp-sp-label" for="scp-sp-thinking-effort">Thinking effort</label>
+            <select class="scp-sp-input" id="scp-sp-thinking-effort">
+              <option value="inherit">Use connection setting</option>
+              <option value="none">Off</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+            <small>Available levels depend on the model. Off requests no reasoning.</small>
+          </div>
           <div class="scp-sp-field" style="margin-top:4px">
             <label class="scp-sp-label">Max Response Tokens</label>
             <input type="number" class="scp-sp-input" id="scp-sp-max-tokens" placeholder="2048" min="64" max="32768">
@@ -174,27 +187,32 @@
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-auto-expand-macros"><span>Auto-expand macros in user input</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-hidden-msgs"><span>Include hidden messages in context</span></label>
           <label class="scp-sp-check"><input type="checkbox" id="scp-sp-include-alt-swipes"><span>Include alternate swipes of the last message</span></label>
+          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-hide-roleplay-pins"><span>Hide Pin to Context buttons on SillyTavern messages</span></label>
+          <label class="scp-sp-check"><input type="checkbox" id="scp-sp-strip-creator-notes-html"><span>Strip HTML from Creator's Notes before sending to context</span></label>
           <div class="scp-sp-field" id="scp-sp-context-acknowledgement" style="margin-top:8px">
             <label class="scp-sp-check"><input type="checkbox" id="scp-sp-context-ack-enabled"><span>Send a context acknowledgement</span></label>
             <label class="scp-sp-label" for="scp-sp-context-ack-text">Acknowledgement text</label>
             <textarea class="scp-sp-textarea" id="scp-sp-context-ack-text" rows="2" aria-describedby="scp-sp-context-ack-hint"></textarea>
-            <div class="scp-sp-hint" id="scp-sp-context-ack-hint">Sent as an assistant message after roleplay context. Leave blank to omit it. Global settings can be saved in a configuration profile.</div>
+            <div class="scp-sp-hint" id="scp-sp-context-ack-hint">Sent as an assistant message after roleplay context.</div>
             <button type="button" class="scp-action-btn" id="scp-sp-reset-context-ack">${I.refresh}<span>Restore default text</span></button>
           </div>
           <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column;gap:5px">
             <div class="scp-sp-label" style="margin-bottom:2px">Character fields sent to AI context</div>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-tags"><span>Tags</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-description"><span>Description</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-personality"><span>Personality</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-scenario"><span>Scenario</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-first-mes"><span>First Message</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-mes-example"><span>Example Dialogue</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-authors-note"><span>Author's Note</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-creator-notes"><span>Creator's Notes</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-system-prompt"><span>Main Prompt Override</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-post-history"><span>Post-History Instructions</span></label>
-            <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-alt-greetings"><span>Alternate Greetings <span class="scp-sp-hint">(off by default — can be large)</span></span></label>
-            <div id="scp-sp-ce-alt-greetings-picker" style="display:none;margin-top:4px"></div>
+            <label class="scp-sp-check scp-ce-master-toggle"><input type="checkbox" id="scp-sp-include-char-card"><span>Enable character fields in AI context</span></label>
+            <div class="scp-ce-fields-list" id="scp-sp-ce-fields-list">
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-tags"><span>Tags</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-description"><span>Description</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-personality"><span>Personality</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-scenario"><span>Scenario</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-first-mes"><span>First Message</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-mes-example"><span>Example Dialogue</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-authors-note"><span>Author's Note</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-creator-notes"><span>Creator's Notes</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-system-prompt"><span>Main Prompt Override</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-post-history"><span>Post-History Instructions</span></label>
+              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ce-alt-greetings"><span>Alternate Greetings <span class="scp-sp-hint">(off by default — can be large)</span></span></label>
+              <div id="scp-sp-ce-alt-greetings-picker" style="display:none;margin-top:4px"></div>
+            </div>
           </div>
           <div class="scp-sp-field" style="margin-top:8px">
             <label class="scp-sp-label">Main Chat Depth</label>
@@ -388,6 +406,23 @@
             </div>
           </div>
           <div class="scp-sp-field">
+            <label class="scp-sp-ov-label scp-sp-label" data-ovkey="thinkingEffort" for="scp-sp-ov-thinking-effort">Thinking effort</label>
+            <div class="scp-sp-ov-wrap">
+            <select class="scp-sp-input" id="scp-sp-ov-thinking-effort">
+              <option value="">Use global</option>
+              <option value="inherit">Use connection setting</option>
+              <option value="none">Off</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+              <button class="scp-sp-ov-clear" data-ovkey="thinkingEffort" title="Clear override" disabled>×</button>
+            </div>
+            <small>Available levels depend on the model. Off requests no reasoning.</small>
+          </div>
+          <div class="scp-sp-field">
             <label class="scp-sp-ov-label scp-sp-label" data-ovkey="maxTokens">Max Tokens</label>
             <div class="scp-sp-ov-wrap">
               <input type="number" class="scp-sp-input" id="scp-sp-ov-max-tokens" placeholder="Use global" min="64" max="32768">
@@ -432,50 +467,56 @@
           <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06)">
             <div class="scp-sp-label" style="margin-bottom:5px">Character fields <span class="scp-sp-hint">(override global)</span></div>
             <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-tags"><span>Tags</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_tags" title="Clear override" disabled>↺</button>
+              <label class="scp-sp-check scp-ce-master-toggle"><input type="checkbox" id="scp-sp-ov-include-char-card"><span>Enable character fields in AI context</span></label>
+              <button class="scp-sp-ov-clear" data-ovkey="includeCharacterCard" title="Clear override" disabled>↺</button>
             </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-description"><span>Description</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_description" title="Clear override" disabled>↺</button>
+            <div class="scp-ce-fields-list" id="scp-sp-ov-ce-fields-list">
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-tags"><span>Tags</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_tags" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-description"><span>Description</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_description" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-personality"><span>Personality</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_personality" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-scenario"><span>Scenario</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_scenario" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-first-mes"><span>First Message</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_first_mes" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-mes-example"><span>Example Dialogue</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_mes_example" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-authors-note"><span>Author's Note</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_authors_note" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-creator-notes"><span>Creator's Notes</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_creator_notes" title="Clear override" aria-label="Use global Creator's Notes setting" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-system-prompt"><span>Main Prompt Override</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_system_prompt" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-post-history"><span>Post-History Instructions</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_post_history_instructions" title="Clear override" disabled>↺</button>
+              </div>
+              <div class="scp-sp-ov-check-row">
+                <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-alt-greetings"><span>Alternate Greetings</span></label>
+                <button class="scp-sp-ov-clear" data-ovkey="charField_alternate_greetings" title="Clear override" disabled>↺</button>
+              </div>
+              <div id="scp-sp-ov-ce-alt-greetings-picker" style="display:none;margin-top:4px;padding-left:14px"></div>
             </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-personality"><span>Personality</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_personality" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-scenario"><span>Scenario</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_scenario" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-first-mes"><span>First Message</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_first_mes" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-mes-example"><span>Example Dialogue</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_mes_example" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-authors-note"><span>Author's Note</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_authors_note" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-creator-notes"><span>Creator's Notes</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_creator_notes" title="Clear override" aria-label="Use global Creator's Notes setting" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-system-prompt"><span>Main Prompt Override</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_system_prompt" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-post-history"><span>Post-History Instructions</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_post_history_instructions" title="Clear override" disabled>↺</button>
-            </div>
-            <div class="scp-sp-ov-check-row">
-              <label class="scp-sp-check"><input type="checkbox" id="scp-sp-ov-ce-alt-greetings"><span>Alternate Greetings</span></label>
-              <button class="scp-sp-ov-clear" data-ovkey="charField_alternate_greetings" title="Clear override" disabled>↺</button>
-            </div>
-            <div id="scp-sp-ov-ce-alt-greetings-picker" style="display:none;margin-top:4px;padding-left:14px"></div>
 
             <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);display:flex;flex-direction:column;gap:5px">
               <div class="scp-sp-label" style="margin-bottom:2px">Third-party Extension Support</div>
@@ -698,7 +739,7 @@
               <div class="scp-about-hero-text">
                 <div class="scp-about-title-row">
                   <h2 class="scp-about-title">ST-Copilot</h2>
-                  <span class="scp-about-version" id="scp-about-version">v3.0.0</span>
+                  <span class="scp-about-version" id="scp-about-version">v3.1.0</span>
                 </div>
                 <p class="scp-about-tagline">An extensible, deeply customizable AI companion built for SillyTavern.</p>
               </div>

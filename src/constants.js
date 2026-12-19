@@ -348,10 +348,24 @@ export const KNOWN_DEFAULT_PROMPT_HASHES = [
     'tpl6mp267h', // DEFAULT_MEMORY_PROMPT - this fix pass
     '4laj0iv8w4',
     '5m6iyacytd',
+    '1kwqock81x2', // DEFAULT_SYSTEM_PROMPT
 ];
 
     // ─── Changelog Data ──────────────────────────────────────────────────────────
 export const CHANGELOG = [
+    {
+        version: '3.1.0',
+        date: '12/19/2026',
+        announce: true,
+        notes: [
+            '<strong>Cleaner change cards</strong> — All edit proposals (Character, Lorebook, Chat, Prompt and Memory) share a simpler, easier-to-read layout with checkboxes for applying selected changes, better anchor suggestions, and proper hiding of raw edit blocks.',
+            '<strong>Better Change Journal</strong> — Added the Settings button right inside Change Journal, limits for how many Undo copies are kept, retry for failed edits, automatic cleanup of entries from deleted messages (entries from other swipes stay and are labeled with their message and swipe number), and much more storage room so large chats stop running out of space.',
+            '<strong>Lorebook Manager upgrades</strong> — Opens immediately without getting stuck on "Loading…", shows both main and additional character lorebooks in group chats, lets you attach new books to a chosen character, lets you filter entries to specific characters or tags, and turns entry pinning into a simple header icon.',
+            '<strong>Smarter tools</strong> — Copilot can now read full lorebook entries and chat messages (including several at once in a single step), finds matching text in the middle of long messages, searches secondary keys and outlets, and handles group chat characters better.',
+            '<strong>Better model support</strong> — Pick thinking effort per profile, keep partial replies if a connection times out, use your active OpenRouter provider settings, and get clearer messages when a model returns an empty reply.',
+            '<strong>Easier settings & smoother speed</strong> — Added one switch to turn all Character Fields on or off, an Apply button right inside default prompt previews, and a much stronger Low Performance Mode. Also fixed chat scrolling back to the top when hiding the window and moved the message pin button to the left with other extensions.',
+        ],
+    },
     {
         version: '3.0.0',
         date: '12/05/2026',
@@ -806,7 +820,7 @@ export const TOOL_DEFINITIONS = [
             name: 'search_chat',
             label: 'Search Chat History',
             icon: 'fa-comments',
-            description: 'Search for messages in the main chat. Supports fuzzy matching and regex. Returns message indices for use in chat edits.',
+            description: 'Search for messages in the main chat. Supports fuzzy matching and regex. Returns match-centered snippets and message indices for use in get_chat_messages or chat edits.',
             settingKey: 'toolsEnabled_search_chat',
             schema: {
                 type: 'object',
@@ -819,10 +833,33 @@ export const TOOL_DEFINITIONS = [
                     role: { type: 'string', enum: ['all', 'user', 'assistant'], description: 'Which messages to search' },
                     from_index: { type: 'number', description: 'Start search from this message index (optional)' },
                     to_index: { type: 'number', description: 'End search at this message index (optional)' },
-                    max_results: { type: 'number', description: 'Maximum number of results to return (default 10)' },
-                    include_content: { type: 'boolean', description: 'Include full message content in results (default true)' },
+                    max_results: { type: 'number', description: 'Maximum number of results to return (default 10, max 50)' },
+                    include_content: { type: 'boolean', description: 'Include match-centered message snippets in results (default true)' },
+                    snippet_chars: { type: 'number', description: 'Max characters per snippet centered around the match (default 500, max 2000)' },
                 },
                 required: ['queries'],
+            },
+        },
+        {
+            id: 'get_chat_messages',
+            name: 'get_chat_messages',
+            label: 'Read Chat Messages',
+            icon: 'fa-message',
+            description: 'Read full untruncated content of one or more specific chat messages in a single call by indices[] and/or from_index..to_index range. Ideal for reading exact text before proposing chat edits.',
+            settingKey: 'toolsEnabled_get_chat_messages',
+            schema: {
+                type: 'object',
+                properties: {
+                    indices: {
+                        type: 'array',
+                        items: { type: 'number' },
+                        description: 'Specific 0-based message indices to fetch in one call, e.g. [0, 12, 15].'
+                    },
+                    from_index: { type: 'number', description: 'Optional inclusive start index of a range to fetch.' },
+                    to_index: { type: 'number', description: 'Optional inclusive end index of a range to fetch.' },
+                    max_chars_per_message: { type: 'number', description: 'Max characters per message (default 4000, max 16000).' },
+                    include_swipes: { type: 'boolean', description: 'If true, include swipe_count and active swipe_id metadata (default false).' },
+                },
             },
         },
         {
@@ -830,7 +867,7 @@ export const TOOL_DEFINITIONS = [
             name: 'search_lorebook_entry',
             label: 'Search Lorebook Entries',
             icon: 'fa-book',
-            description: 'Search for entries in active lorebooks by name, keyword, or content. Supports fuzzy matching and regex. Can filter by constant or outlet type.',
+            description: 'Search for entries in active lorebooks by name, primary keys, secondary keys, outlet name, or content. Supports fuzzy matching and regex. Can filter by constant or outlet type.',
             settingKey: 'toolsEnabled_search_lorebook',
             schema: {
                 type: 'object',
@@ -838,14 +875,47 @@ export const TOOL_DEFINITIONS = [
                     queries: {
                         type: 'array',
                         items: { type: 'string' },
-                        description: 'One or more text queries or regexes to search for in entry names, keys, and content (prefix with / for regex, e.g. ["/elf.*/i", "elve"]). Returns matches if ANY query matches.'
+                        description: 'One or more text queries or regexes to search for in entry names, keys, secondary keys, outlet names, and content (prefix with / for regex, e.g. ["/elf.*/i", "elve"]). Returns matches if ANY query matches.'
                     },
                     book_name: { type: 'string', description: 'Specific lorebook name to search (optional)' },
                     search_in: { type: 'string', enum: ['all', 'name', 'keys', 'content'], description: 'Where to search (default: all)' },
                     only_constant: { type: 'boolean', description: 'If true, return only constant (always-active) entries' },
                     only_outlet: { type: 'boolean', description: 'If true, return only outlet entries (injected via {{outlet::name}} macro)' },
+                    max_results: { type: 'number', description: 'Maximum number of results to return (default 20, max 50)' },
                 },
                 required: ['queries'],
+            },
+        },
+        {
+            id: 'get_lorebook_entry',
+            name: 'get_lorebook_entry',
+            label: 'Read Lorebook Entries',
+            icon: 'fa-book-bookmark',
+            description: 'Read the full untruncated content and native settings of one or more lorebook entries in a single call. Pass entries[] for multi-entry/multi-book batch reads, or book_name with uids/names.',
+            settingKey: 'toolsEnabled_get_lorebook_entry',
+            schema: {
+                type: 'object',
+                properties: {
+                    entries: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                book_name: { type: 'string' },
+                                uid: { type: ['number', 'string'] },
+                                name: { type: 'string' },
+                            },
+                        },
+                        description: 'Batch list of entries to read (each specifies uid or name, and optional book_name).'
+                    },
+                    book_name: { type: 'string', description: 'Default lorebook name (optional; searches all active visible books if omitted).' },
+                    uids: { type: 'array', items: { type: ['number', 'string'] }, description: 'One or more entry UIDs to read in a single call.' },
+                    names: { type: 'array', items: { type: 'string' }, description: 'One or more entry names/comments to read in a single call.' },
+                    uid: { type: ['number', 'string'], description: 'Single entry UID shortcut.' },
+                    name: { type: 'string', description: 'Single entry name shortcut.' },
+                    include_settings: { type: 'boolean', description: 'Include native World Info settings and characterFilter (default true).' },
+                    max_chars_per_entry: { type: 'number', description: 'Max characters per entry content (default 8000, max 20000).' },
+                },
             },
         },
         {
@@ -853,13 +923,14 @@ export const TOOL_DEFINITIONS = [
             name: 'get_lorebooks',
             label: 'Get Lorebooks',
             icon: 'fa-book-open',
-            description: 'Get all active lorebook names. Optionally list entry names and types for each book.',
+            description: 'Get all active lorebook names. Optionally list entry names and types for each book with pagination.',
             settingKey: 'toolsEnabled_get_lorebooks',
             schema: {
                 type: 'object',
                 properties: {
                     include_entries: { type: 'boolean', description: 'If true, include entry names/types for each lorebook' },
                     book_name: { type: 'string', description: 'When include_entries is true, limit to this specific lorebook (optional)' },
+                    offset: { type: 'number', description: 'When include_entries is true, skip this many visible entries for pagination (default 0).' },
                 },
             },
         },
@@ -884,14 +955,15 @@ export const TOOL_DEFINITIONS = [
             name: 'get_char_info',
             label: 'Get Character Info',
             icon: 'fa-user-pen',
-            description: 'Retrieve the STORED text of the current character card fields (macros such as {{char}} are NOT expanded, so anchors can be copied verbatim). alternate_greetings are returned as [{id, text}] where id is the 1-based "index" to use in edits.',
+            description: 'Retrieve the STORED text of character card fields (macros such as {{char}} are NOT expanded, so anchors can be copied verbatim). In group chats, pass char for one member, chars[] for multiple members at once, or omit both to list members. alternate_greetings are returned as [{id, text}] where id is the 1-based "index" to use in edits.',
             settingKey: 'toolsEnabled_get_char_info',
             schema: {
                 type: 'object',
                 properties: {
-                    fields: { type: 'array', items: { type: 'string' }, description: 'Which fields to retrieve: description, personality, scenario, first_mes, mes_example, tags, authors_note, creator_notes, system_prompt, post_history_instructions, alternate_greetings (returned as [{id, text}], id = 1-based edit index)' },
+                    char: { type: 'string', description: 'In group chats, name or avatar of a specific group member to inspect.' },
+                    chars: { type: 'array', items: { type: 'string' }, description: 'In group chats, read multiple group members in a single call.' },
+                    fields: { type: 'array', items: { type: 'string' }, description: 'Which fields to retrieve: description, personality, scenario, first_mes, mes_example, tags, authors_note, creator_notes, system_prompt, post_history_instructions, alternate_greetings (returned as [{id, text}], id = 1-based edit index), user_persona' },
                 },
-                required: ['fields'],
             },
         },
         {
@@ -899,7 +971,7 @@ export const TOOL_DEFINITIONS = [
             name: 'get_chat_stats',
             label: 'Get Chat Statistics',
             icon: 'fa-chart-bar',
-            description: 'Get statistics about the current chat: message count, approximate tokens, character/user distribution.',
+            description: 'Get statistics about the current chat: message count, hidden message count, real first/last message indices, approximate tokens, and group members if in a group chat.',
             settingKey: 'toolsEnabled_get_chat_stats',
             schema: { type: 'object', properties: {} },
         },
@@ -916,6 +988,7 @@ export const TOOL_DEFINITIONS = [
                     count: { type: 'number', description: 'Number of recent messages to retrieve (default 10, max 50)' },
                     from_end: { type: 'boolean', description: 'If true, count from end of chat (default true)' },
                     role: { type: 'string', enum: ['all', 'user', 'assistant'], description: 'Filter by role (default all)' },
+                    max_chars: { type: 'number', description: 'Max characters per message content (default 600, max 4000)' },
                 },
             },
         },

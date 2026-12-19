@@ -97,7 +97,7 @@ function _tokensWithOffsets(text) {
     return tokens;
 }
 
-export function _normalizeWithMap(text) {
+export function _normalizeWithMap(text, { foldCase = false, foldUnicode = false } = {}) {
     const out = [], map = [], endMap = [];
     const s = String(text ?? '');
     for (let i = 0; i < s.length; i++) {
@@ -112,8 +112,20 @@ export function _normalizeWithMap(text) {
         let rep = ch;
         if ('\u2018\u2019\u201A\u2032'.includes(ch)) rep = "'";
         else if ('\u201C\u201D\u201E\u2033'.includes(ch)) rep = '"';
-        else if ('\u2013\u2014\u2212'.includes(ch)) rep = '-';
+        else if ('\u2010\u2011\u2012\u2013\u2014\u2212'.includes(ch)) rep = '-';
         else if (ch === '\u2026') rep = '...';
+        if (foldUnicode) {
+            if ('\u00AB\u00BB\u201F\u201B'.includes(ch)) rep = '"';
+            else if (ch === '\u0451') rep = '\u0435';
+            else if (ch === '\u0401') rep = '\u0415';
+            if (rep === "'") rep = '"';
+        }
+        if (foldCase) rep = rep.toLowerCase();
+        // Collapse consecutive dash runs when foldUnicode is on so "--" matches "—".
+        if (foldUnicode && rep === '-' && out.length && out[out.length - 1] === '-') {
+            endMap[endMap.length - 1] = i + 1;
+            continue;
+        }
         for (const r of rep) { out.push(r); map.push(i); endMap.push(i + 1); }
     }
     return { text: out.join(''), map, endMap };
@@ -130,7 +142,7 @@ function _allOccurrences(hay, needle) {
     return hits;
 }
 
-/** All non-overlapping literal hits of the trimmed query; exact first, then on normalised text. */
+/** All non-overlapping literal hits of the trimmed query; exact first, then normalized, then unicode/case-folded. */
 export function _findLiteral(src, query) {
     const q = String(query ?? '').trim();
     if (!q) return [];
@@ -138,8 +150,14 @@ export function _findLiteral(src, query) {
     if (exact.length) return exact;
     const ns = _normalizeWithMap(src);
     const nq = _normalizeWithMap(q).text.trim();
-    if (!nq) return [];
-    return _allOccurrences(ns.text, nq).map(h => ({ start: ns.map[h.start], end: ns.endMap[h.end - 1] }));
+    if (nq) {
+        const hits = _allOccurrences(ns.text, nq);
+        if (hits.length) return hits.map(h => ({ start: ns.map[h.start], end: ns.endMap[h.end - 1] }));
+    }
+    const fs = _normalizeWithMap(src, { foldCase: true, foldUnicode: true });
+    const fq = _normalizeWithMap(q, { foldCase: true, foldUnicode: true }).text.trim();
+    if (!fq) return [];
+    return _allOccurrences(fs.text, fq).map(h => ({ start: fs.map[h.start], end: fs.endMap[h.end - 1] }));
 }
 
 /** Windowed token-similarity search. Returns 0..2 hits (2 = a second, equally good window exists). */
@@ -147,6 +165,8 @@ function _findFuzzy(srcText, queryText, minScore = FUZZY_MIN_SCORE) {
     const srcTokens = _tokensWithOffsets(srcText);
     const queryTokens = (queryText.toLowerCase().match(new RegExp(TOKEN_RE.source, 'gu'))) || [];
     if (!queryTokens.length || !srcTokens.length) return [];
+    // Bound worst-case O(N * Q * W^2) work so huge lorebooks/anchors never freeze the UI.
+    if (queryTokens.length > 80 || srcTokens.length * queryTokens.length > 250000) return [];
 
     const minWin = Math.max(1, queryTokens.length - 1);
     const maxWin = queryTokens.length + 1;

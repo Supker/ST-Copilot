@@ -10,9 +10,14 @@ export function bringWindowToFront(target) {
     for (const node of foregroundWindows) {
         if (node.parentElement !== document.body || node.style.display === 'none') foregroundWindows.delete(node);
     }
-    if (target?.parentElement === document.body) {
+    // Never reparent or promote the main Copilot window: appendChild detaches
+    // and re-attaches the subtree, which resets #scp-messages.scrollTop to 0
+    // and reloads embedded HTML preview iframes.
+    if (target && target.id !== WIN_ID && target.parentElement === document.body) {
         foregroundWindows.add(target);
-        document.body.appendChild(target);
+        if (document.body.lastElementChild !== target) {
+            document.body.appendChild(target);
+        }
     }
     const targets = Array.from(document.body.children).filter(el =>
         el.id?.startsWith('scp-') || el.classList?.contains('scp-dialog-overlay')
@@ -436,6 +441,19 @@ export function applyCustomTheme(theme) {
             targets.forEach(t => t.style.setProperty(cssVar, val));
         }
     }
+    if (s.performanceMode) {
+        const bgMedia = document.getElementById('scp-bg-media');
+        if (bgMedia?.tagName?.toLowerCase() === 'video') {
+            bgMedia.pause?.();
+            bgMedia.style.display = 'none';
+        }
+    } else {
+        const bgMedia = document.getElementById('scp-bg-media');
+        if (bgMedia?.tagName?.toLowerCase() === 'video') {
+            bgMedia.style.display = '';
+            bgMedia.play?.()?.catch?.(() => {});
+        }
+    }
     const fontVal = (theme.font || '').trim();
     targets.forEach(t => fontVal
         ? t.style.setProperty('--scp-font', fontVal)
@@ -498,6 +516,15 @@ export function applyWindowBackground() {
 
     mediaEl.className = `scp-bg-media bg-${fit}`;
     if (mediaEl.src !== bg.dataUrl) mediaEl.src = bg.dataUrl;
+    if (isVideo) {
+        if (s.performanceMode) {
+            mediaEl.pause?.();
+            mediaEl.style.display = 'none';
+        } else {
+            mediaEl.style.display = '';
+            mediaEl.play?.()?.catch?.(() => {});
+        }
+    }
 
     windowEl.style.setProperty('--scp-bg-dim', dim);
     windowEl.classList.add('scp-has-bg');
@@ -695,8 +722,8 @@ export function restoreFromMinimize() {
     state.copilotActive = true;
     saveSettings();
     updateIconVisibility(iconEl);
-    restoreScrollPosition();
     bringWindowToFront(windowEl);
+    restoreScrollPosition();
 }
 
 export function hideWindow() {
@@ -724,8 +751,8 @@ export function showWindow() {
     state.copilotActive = true;
     saveSettings();
     updateIconVisibility(iconEl);
-    restoreScrollPosition();
     bringWindowToFront(windowEl);
+    restoreScrollPosition();
 }
 
 export function toggleVisibility() {

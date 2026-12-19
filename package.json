@@ -1,6 +1,6 @@
 {
   "name": "st-copilot",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "SillyTavern-MetaAssistant",
   "main": "index.js",
   "scripts": {
@@ -10,7 +10,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "AGPL-3.0-only",
+  "license": "(ISC AND AGPL-3.0-only)",
   "type": "module",
   "devDependencies": {
     "@rollup/plugin-terser": "^1.0.0",

@@ -143,7 +143,7 @@ async function askGraphJSON(prompt, payload, settings, isCurrent, onController) 
     try {
         const result = await callGenerate(
             session,
-            config.settings,
+            settings,
             null,
             null,
             {
@@ -1762,7 +1762,7 @@ export async function openLorebookGraph({ focusId } = {}) {
         if (ids && ids.length === 0) throw new Error('Select one or more nodes first.');
         const mode = ids?.length ? 'selected' : 'all';
         const analysis = { ...resolveGraphAnalysisSettings(mode, getEffectiveSettings(getCurrentSession())), selectedIds: ids || [] };
-        const generationKey = Object.fromEntries(['connectionSource', 'connectionProfileId', 'customUrl', 'customModel', 'maxTokens', 'forceStreaming', 'analysisReasoning'].map(key => [key, analysis.settings[key]]));
+        const generationKey = Object.fromEntries(['connectionSource', 'connectionProfileId', 'customUrl', 'customModel', 'maxTokens', 'forceStreaming', 'thinkingEffort', 'analysisReasoning'].map(key => [key, analysis.settings[key]]));
         const ctx = SillyTavern.getContext(),
             limit = ctx.chatCompletionSettings?.openai_max_context || ctx.maxContext || 8192;
         let batches = analysis.strategy === 'direct'
@@ -2054,6 +2054,7 @@ export async function openLorebookGraph({ focusId } = {}) {
     let refreshVersion = 0;
     if (event && ctx.eventSource) {
         const refresh = async () => {
+            if (closed) return;
             const version = ++refreshVersion;
             try {
                 const updated = {};

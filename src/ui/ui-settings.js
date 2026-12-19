@@ -14,6 +14,38 @@ import { copyText } from '../utils/util-dom.js';
 import { renderDiffSplit } from '../utils/util-diff.js';
 import { defaultPromptRevision, markDefaultPromptSeen } from '../features/feature-default-prompt-versions.js';
 
+function _applyDefaultPromptBySuffix(suffix) {
+    const map = {
+        'reset-prompt': { key: 'systemPrompt', val: DEFAULT_SYSTEM_PROMPT, ids: ['scp-sysprompt', 'scp-sp-sysprompt'], label: 'System prompt', dirty: true, updCtx: true },
+        'reset-char-edit-prompt': { key: 'charEditPrompt', val: DEFAULT_CHAR_EDIT_DIRECTIVE.trim(), ids: ['scp-char-edit-prompt', 'scp-sp-char-edit-prompt'], label: 'Char edit prompt', dirty: true, updCtx: true },
+        'reset-lb-prompt': { key: 'lorebookManagePrompt', val: DEFAULT_LB_MANAGE_PROMPT, ids: ['scp-lb-manage-prompt', 'scp-sp-lb-manage-prompt'], label: 'Lorebook prompt', dirty: true, updCtx: false },
+        'reset-chat-edit-prompt': { key: 'chatEditPrompt', val: DEFAULT_CHAT_EDIT_DIRECTIVE.trim(), ids: ['scp-sp-chat-edit-prompt', 'scp-chat-edit-prompt-st'], label: 'Chat edit prompt', dirty: true, updCtx: true },
+        'reset-memory-prompt': { key: 'memoryManagePrompt', val: DEFAULT_MEMORY_PROMPT, ids: ['scp-memory-prompt', 'scp-sp-memory-prompt'], label: 'Memory prompt', dirty: false, updCtx: true },
+        'reset-prompt-editing': { key: 'promptProposalGuidance', val: DEFAULT_PROMPT_EDITING_INSTRUCTIONS, ids: ['scp-proposal-guidance', 'scp-sp-proposal-guidance'], label: 'Prompt editing instructions', dirty: true, updCtx: true },
+        'tools-reset': { key: 'toolsSystemPrompt', val: DEFAULT_TOOLS_PROMPT, ids: ['scp-sp-tools-prompt'], label: 'Tools prompt', dirty: false, updCtx: false },
+    };
+    if (suffix === 'reset-context-ack') {
+        const text = document.getElementById('scp-sp-context-ack-text');
+        if (text) {
+            text.value = DEFAULT_CONTEXT_ACKNOWLEDGEMENT;
+            text.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+            getSettings().contextAcknowledgementText = DEFAULT_CONTEXT_ACKNOWLEDGEMENT;
+            saveSettings();
+        }
+        toastr.success('Default acknowledgement restored.', EXT_DISPLAY);
+        return;
+    }
+    const cfg = map[suffix];
+    if (!cfg) return;
+    getSettings()[cfg.key] = '';
+    saveSettings();
+    if (cfg.dirty) _markDirty('config');
+    cfg.ids.forEach(id => { const node = document.getElementById(id); if (node) node.value = cfg.val; });
+    if (cfg.updCtx) import('./ui-chat.js').then(m => m.updateMsgCount(getCurrentSession()));
+    toastr.success(`${cfg.label} reset to default.`, EXT_DISPLAY);
+}
+
 function setupDefaultPromptPreviews() {
     const prompts = [
         ['reset-prompt','System prompt',DEFAULT_SYSTEM_PROMPT],
@@ -31,18 +63,32 @@ function setupDefaultPromptPreviews() {
         const result = defaultPromptRevision(settings, suffix, text);
         changed ||= result.changed;
         const { revision } = result;
-        for (const prefix of ['scp-', 'scp-sp-']) {
-            const reset = document.getElementById(prefix + suffix);
-            if (!reset || reset.parentElement.querySelector(`[data-preview-for="${prefix + suffix}"]`)) continue;
+        const targets = [['scp-' + suffix, 'scp-'], ['scp-sp-' + suffix, 'scp-sp-']];
+        if (suffix === 'reset-chat-edit-prompt') targets.push(['scp-reset-chat-edit-prompt-st', 'scp-st-']);
+        for (const [resetId] of targets) {
+            const reset = document.getElementById(resetId);
+            if (!reset || reset.parentElement.querySelector(`[data-preview-for="${resetId}"]`)) continue;
             const preview = action('Preview default', () => {
                 const view = modal('scp-default-prompt-preview', 'Default · ' + title, { wide: true, animate: true });
-                view.body.append(el('p', 'Compare the previous built-in default with the current one. Your saved prompt is kept until you choose Reset to Default.', 'scp-x-intro'));
+                view.body.append(el('p', 'Compare the previous built-in default with the current one. Your saved prompt is kept until you click Apply default or Reset to Default.', 'scp-x-intro'));
                 const diff = el('div', null, 'scp-default-prompt-diff');
                 diff.innerHTML = renderDiffSplit(revision.previous, revision.current);
                 const headings = diff.querySelectorAll('th');
                 if (headings[0]) headings[0].textContent = 'Previous default';
                 if (headings[1]) headings[1].textContent = 'Current default';
-                view.body.append(diff, action('Copy default', () => copyText(text)));
+                const toolbar = el('div', null, 'scp-x-toolbar scp-default-prompt-actions');
+                const applyBtn = action('Apply default', async () => {
+                    const ok = await showCustomDialog({
+                        type: 'confirm',
+                        title: 'Apply Default · ' + title,
+                        message: 'Replace your current prompt with the current built-in default?',
+                    });
+                    if (!ok) return;
+                    _applyDefaultPromptBySuffix(suffix);
+                    view.close();
+                });
+                toolbar.append(applyBtn, action('Copy default', () => copyText(text)));
+                view.body.append(diff, toolbar);
                 markDefaultPromptSeen(settings, suffix);
                 saveSettings();
                 document.querySelectorAll('[data-default-prompt]').forEach(button => {
@@ -52,7 +98,7 @@ function setupDefaultPromptPreviews() {
                 });
             }, 'scp-action-btn scp-default-prompt-preview');
             preview.prepend(Object.assign(document.createElement('i'), { className: 'fa-regular fa-eye' }));
-            preview.dataset.previewFor = prefix + suffix;
+            preview.dataset.previewFor = resetId;
             preview.dataset.defaultPrompt = suffix;
             preview.setAttribute('aria-label', 'Preview default · ' + title + (!revision.seen ? ' · Updated default available' : ''));
             if (!revision.seen) {
@@ -117,6 +163,8 @@ const _SETTINGS_DEF = [
     { key: 'useAspectEvolutia',    stId: 'scp-use-aspect-evolutia',    spId: 'scp-sp-use-aspect-evolutia',    type: 'checkbox', fromSetting: s => s.useAspectEvolutia !== false },
     { key: 'autoExpandMacros',     stId: 'scp-auto-expand-macros',     spId: 'scp-sp-auto-expand-macros',     type: 'checkbox' },
     { key: 'includeHiddenMessages', stId: 'scp-include-hidden-msgs',   spId: 'scp-sp-include-hidden-msgs',    type: 'checkbox', updCtx: true },
+    { key: 'hideRoleplayMessagePins', stId: 'scp-hide-roleplay-pins', spId: 'scp-sp-hide-roleplay-pins', type: 'checkbox' },
+    { key: 'stripCreatorNotesHtml', stId: 'scp-strip-creator-notes-html', spId: 'scp-sp-strip-creator-notes-html', type: 'checkbox', updCtx: true },
     { key: 'completionSoundOnlyWhenUnfocused', stId: 'scp-sound-unfocused', spId: 'scp-sp-sound-unfocused',  type: 'checkbox' },
 
     // ── Sliders ───────────────────────────────────────────────────────────────
@@ -133,6 +181,7 @@ const _SETTINGS_DEF = [
     { key: 'customUrl',   stId: 'scp-custom-url',   spId: 'scp-sp-custom-url',   type: 'input', profileKey: true },
     { key: 'customKey',   stId: 'scp-custom-key',   spId: 'scp-sp-custom-key',   type: 'input', profileKey: true },
     { key: 'customModel', stId: 'scp-custom-model', spId: 'scp-sp-custom-model', type: 'input', profileKey: true },
+    { key: 'thinkingEffort', stId: 'scp-thinking-effort', spId: 'scp-sp-thinking-effort', type: 'select', profileKey: true },
     { key: 'maxTokens',   stId: 'scp-max-tokens',   spId: 'scp-sp-max-tokens',   type: 'input', toVal: Number, profileKey: true },
 
     // ── Context ───────────────────────────────────────────────────────────────
@@ -143,6 +192,9 @@ const _SETTINGS_DEF = [
     { key: 'contextAcknowledgementText', stId: null, spId: 'scp-sp-context-ack-text', type: 'textarea', updCtx: true, profileKey: true,
       onChange: () => _resetOvElToEffective('contextAcknowledgementText') },
     { key: 'localHistoryLimit',   stId: 'scp-history-limit',    spId: 'scp-sp-history-limit',    type: 'input',    toVal: Number, updCtx: true, profileKey: true },
+    { key: 'includeCharacterCard', stId: 'scp-include-char-card', spId: 'scp-sp-include-char-card', type: 'checkbox',
+      fromSetting: s => s.includeCharacterCard !== false, updCtx: true, profileKey: true,
+      onChange: () => { _syncCharFieldsMasterUI(); } },
     { key: 'includeUserPersonality', stId: 'scp-include-persona', spId: 'scp-sp-include-persona', type: 'checkbox', updCtx: true, profileKey: true },
     { key: 'includeAlternateSwipes', stId: 'scp-include-alt-swipes', spId: 'scp-sp-include-alt-swipes', type: 'checkbox', updCtx: true, profileKey: true },
     { key: 'applyRegexToContext', stId: 'scp-apply-regex', spId: 'scp-sp-apply-regex', type: 'checkbox', updCtx: true, profileKey: true },
@@ -235,11 +287,13 @@ const _OV_EL_MAP = {
     contextDepth: ['scp-sp-ov-depth-slider', 'scp-sp-ov-depth-val'],
     contextAcknowledgementEnabled: ['scp-sp-ov-context-ack-enabled'],
     contextAcknowledgementText: ['scp-sp-ov-context-ack-text'],
+    thinkingEffort: ['scp-sp-ov-thinking-effort'],
     maxTokens: ['scp-sp-ov-max-tokens'],           localHistoryLimit: ['scp-sp-ov-history-limit'],
     reasoningTrimStrings: ['scp-sp-ov-reasoning-trim'], systemPrompt: ['scp-sp-ov-sysprompt'],
     connectionSource: ['scp-sp-ov-conn-source'],   customUrl: ['scp-sp-ov-custom-url'],
     customKey: ['scp-sp-ov-custom-key'],           customModel: ['scp-sp-ov-custom-model'],
     connectionProfileId: ['scp-sp-ov-conn-profile'],
+    includeCharacterCard: ['scp-sp-ov-include-char-card'],
     includeUserPersonality: ['scp-sp-ov-include-persona'],
     includeAlternateSwipes: ['scp-sp-ov-include-alt-swipes'], applyRegexToContext: ['scp-sp-ov-apply-regex'],
     charEditAIEnabled: ['scp-sp-ov-char-edit-enabled'], charEditPrompt: ['scp-sp-ov-char-edit-prompt'],
@@ -262,7 +316,7 @@ const _OV_EL_MAP = {
 // Profile keys
 const _PROFILE_KEYS = [
     ..._SETTINGS_DEF.filter(d => d.profileKey).map(d => d.key),
-    'includeAuthorsNote', 'includeCharacterCard', 'stPromptControls'
+    'includeAuthorsNote', 'stPromptControls'
 ];
 
 // ─── Configuration Profiles ───────────────────────────────────────────────────
@@ -342,7 +396,7 @@ export function refreshProfilesDropdown() {
     const sel = document.getElementById('scp-profile-select'); if (!sel) return;
     const s = getSettings();
     if (!Object.keys(s.profiles).length) {
-        s.profiles['Default'] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', maxTokens: 8200, applyRegexToContext: true };
+        s.profiles['Default'] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', thinkingEffort: 'inherit', maxTokens: 8200, applyRegexToContext: true };
         s.activeProfile = 'Default'; saveSettings();
     }
     sel.innerHTML = ''; let hasActive = false;
@@ -372,13 +426,22 @@ export function autoLoadBoundProfile() {
     else if (name && !s.profiles[name]) _dbgAdd('PROFILE_LOAD_BINDING_MISSING', { name });
 }
 
+const _boundProfileDropdowns = new WeakSet();
+
 export async function updateProfilesList() {
     const profSel = document.getElementById('scp-conn-profile'); if (!profSel) return;
     const ctx = SillyTavern.getContext(); const s = getSettings(); let currentVal = s.connectionProfileId || '';
     let service = ctx.ConnectionManagerRequestService, profiles = [];
     try { profiles = service?.getSupportedProfiles?.() ?? ctx.extensionSettings?.connectionManager?.profiles ?? []; }
     catch { service = null; }
-    if (service?.handleDropdown && (!currentVal || profiles.some(p => p.id === currentVal))) { service.handleDropdown(profSel); if (currentVal && Array.from(profSel.options).some(o => o.value === currentVal)) profSel.value = currentVal; return; }
+    if (service?.handleDropdown && (!currentVal || profiles.some(p => p.id === currentVal))) {
+        if (!_boundProfileDropdowns.has(profSel)) {
+            service.handleDropdown(profSel);
+            _boundProfileDropdowns.add(profSel);
+        }
+        if (currentVal && Array.from(profSel.options).some(o => o.value === currentVal)) profSel.value = currentVal;
+        return;
+    }
     profSel.innerHTML = '<option value="">-- Select Profile --</option>';
     if (currentVal && !profiles.some(p => p.id === currentVal)) { const o = document.createElement('option'); o.value = currentVal; o.textContent = 'Unavailable profile · select another'; profSel.append(o); }
     profiles.forEach(p => { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; profSel.appendChild(o); });
@@ -406,7 +469,7 @@ export function refreshSPProfilesDropdown() {
     const sel = document.getElementById('scp-sp-profile-select'); if (!sel) return;
     const s = getSettings();
     if (!Object.keys(s.profiles).length) {
-        s.profiles['Default'] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', maxTokens: 8200, applyRegexToContext: true };
+        s.profiles['Default'] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', thinkingEffort: 'inherit', maxTokens: 8200, applyRegexToContext: true };
         s.activeProfile = 'Default'; saveSettings();
     }
     sel.innerHTML = '';
@@ -669,14 +732,26 @@ function _writeToEl(el, def, val) {
     else el.value = val ?? '';
 }
 
+const _inputSaveTimers = new Map();
+
 function _bindSetting(def) {
     const stEl = def.stId ? document.getElementById(def.stId) : null;
     const spEl = def.spId ? document.getElementById(def.spId) : null;
     if (!stEl && !spEl) return;
 
-    const apply = raw => {
+    const commitSave = () => saveSettings();
+    const scheduleSave = () => {
+        clearTimeout(_inputSaveTimers.get(def.key));
+        _inputSaveTimers.set(def.key, setTimeout(() => {
+            _inputSaveTimers.delete(def.key);
+            saveSettings();
+        }, 250));
+    };
+
+    const apply = (raw, { debounceSave = false } = {}) => {
         const val = def.toVal ? def.toVal(raw) : raw;
-        getSettings()[def.key] = val; saveSettings();
+        getSettings()[def.key] = val;
+        if (debounceSave) scheduleSave(); else commitSave();
         _markDirty('config'); _pruneMatchingOverrides();
         if (def.onChange) def.onChange(val, getSettings());
         if (def.updCtx) import('./ui-chat.js').then(m => m.updateMsgCount(getCurrentSession()));
@@ -696,9 +771,10 @@ function _bindSetting(def) {
             _writeToEl(stEl, def, v); setDisplayVal(def.stValId, v); setDisplayVal(def.spValId, v); apply(spEl.value);
         });
     } else {
-        const ev = (def.type === 'input' || def.type === 'textarea') ? 'input' : 'change';
-        stEl?.addEventListener(ev, () => { const raw = def.type === 'checkbox' ? stEl.checked : stEl.value; _writeToEl(spEl, def, raw); apply(raw); });
-        spEl?.addEventListener(ev, () => { const raw = def.type === 'checkbox' ? spEl.checked : spEl.value; _writeToEl(stEl, def, raw); apply(raw); });
+        const isText = def.type === 'input' || def.type === 'textarea';
+        const ev = isText ? 'input' : 'change';
+        stEl?.addEventListener(ev, () => { const raw = def.type === 'checkbox' ? stEl.checked : stEl.value; _writeToEl(spEl, def, raw); apply(raw, { debounceSave: def.type === 'input' }); });
+        spEl?.addEventListener(ev, () => { const raw = def.type === 'checkbox' ? spEl.checked : spEl.value; _writeToEl(stEl, def, raw); apply(raw, { debounceSave: def.type === 'input' }); });
     }
 }
 
@@ -716,6 +792,26 @@ function _bindCeField(ceDef) {
     };
     stEl?.addEventListener('change', () => { if (spEl) spEl.checked = stEl.checked; apply(stEl.checked); });
     spEl?.addEventListener('change', () => { if (stEl) stEl.checked = spEl.checked; apply(spEl.checked); });
+}
+
+function _syncCharFieldsMasterUI() {
+    const globalEnabled = getSettings().includeCharacterCard !== false;
+    for (const id of ['scp-ce-fields-list', 'scp-sp-ce-fields-list']) {
+        const container = document.getElementById(id);
+        if (!container) continue;
+        container.classList.toggle('scp-ce-fields-disabled', !globalEnabled);
+        container.querySelectorAll('input, button, select').forEach(node => { node.disabled = !globalEnabled; });
+    }
+    const ovContainer = document.getElementById('scp-sp-ov-ce-fields-list');
+    if (ovContainer) {
+        const ov = getSessionOverrides();
+        const effEnabled = getEffectiveSettings().includeCharacterCard !== false;
+        ovContainer.classList.toggle('scp-ce-fields-disabled', !effEnabled);
+        ovContainer.querySelectorAll('input, select').forEach(node => { node.disabled = !effEnabled; });
+        ovContainer.querySelectorAll('.scp-sp-ov-clear[data-ovkey]').forEach(btn => {
+            btn.disabled = !effEnabled || !(btn.dataset.ovkey in ov);
+        });
+    }
 }
 
 function _bindAllSettings() {
@@ -817,6 +913,7 @@ export function updateSettingsUI() {
     _applyConnectionSourceVisibility(s.connectionSource ?? 'default');
     const agPicker = document.getElementById('scp-ce-alt-greetings-picker');
     if (agPicker) agPicker.style.display = s.charEditFields?.alternate_greetings ? '' : 'none';
+    _syncCharFieldsMasterUI();
     refreshProfilesDropdown(); buildThemeEditor();
     import('./ui-window.js').then(m => m._setupBgUpload('scp-bg-upload-btn', 'scp-bg-url', () => _syncBgToOverlay()));
     import('./ui-widgets.js').then(m => m.buildSoundSettingsUI(document.getElementById('scp-sound-settings')));
@@ -858,11 +955,13 @@ export function syncSPFromSettings() {
 
     const ovi = (id, key) => { const el = document.getElementById(id); if (el) el.value = key in ov ? (ov[key] ?? '') : ''; };
     ovi('scp-sp-ov-custom-url', 'customUrl'); ovi('scp-sp-ov-custom-key', 'customKey'); ovi('scp-sp-ov-custom-model', 'customModel');
+    ovi('scp-sp-ov-thinking-effort', 'thinkingEffort');
     ovi('scp-sp-ov-max-tokens', 'maxTokens'); ovi('scp-sp-ov-history-limit', 'localHistoryLimit');
     ovi('scp-sp-ov-reasoning-trim', 'reasoningTrimStrings'); ovi('scp-sp-ov-sysprompt', 'systemPrompt');
     ovi('scp-sp-ov-char-edit-prompt', 'charEditPrompt'); ovi('scp-sp-ov-lb-manage-prompt', 'lorebookManagePrompt'); ovi('scp-sp-ov-chat-edit-prompt', 'chatEditPrompt');
     ovi('scp-sp-ov-proposal-guidance', 'promptProposalGuidance');
 
+    gC('scp-sp-ov-include-char-card', eff.includeCharacterCard !== false);
     gC('scp-sp-ov-include-persona', eff.includeUserPersonality);
     gC('scp-sp-ov-include-alt-swipes', eff.includeAlternateSwipes); gC('scp-sp-ov-apply-regex', eff.applyRegexToContext);
     gC('scp-sp-ov-context-ack-enabled', eff.contextAcknowledgementEnabled);
@@ -903,6 +1002,7 @@ export function updateSPOverrideIndicators() {
     document.querySelectorAll('.scp-sp-ov-clear[data-ovkey]').forEach(btn => {
         const active = btn.dataset.ovkey in ov; btn.classList.toggle('active', active); btn.disabled = !active;
     });
+    _syncCharFieldsMasterUI();
 }
 
 export function updateSessionOverrideIndicator() {
@@ -1334,6 +1434,7 @@ export function setupSettingsHandlers() {
         ['scp-lb-manage-prompt', 'scp-sp-lb-manage-prompt'].forEach(id => { const el = document.getElementById(id); if (el) el.value = DEFAULT_LB_MANAGE_PROMPT; });
         toastr.success('Lorebook prompt reset.', EXT_DISPLAY);
     });
+    document.getElementById('scp-reset-chat-edit-prompt-st')?.addEventListener('click', () => _resetPrompt('chatEditPrompt', DEFAULT_CHAT_EDIT_DIRECTIVE.trim(), 'scp-chat-edit-prompt-st', 'scp-sp-chat-edit-prompt', 'Chat Edit Prompt'));
     document.getElementById('scp-reset-memory-prompt')?.addEventListener('click', async () => {
         const ok = await showCustomDialog({ type: 'confirm', title: 'Reset Prompt', message: 'Reset memory prompt to default?' }); if (!ok) return;
         getSettings().memoryManagePrompt = ''; saveSettings();
@@ -1359,7 +1460,7 @@ export function setupSettingsHandlers() {
     document.getElementById('scp-profile-create-new')?.addEventListener('click', async () => {
         const name = await showCustomDialog({ type: 'prompt', title: 'New Configuration', message: 'Enter a name for the new default profile:', placeholder: 'New Config' }); if (!name?.trim()) return;
         const n = name.trim(); const s = getSettings();
-        s.profiles[n] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', maxTokens: 8200 };
+        s.profiles[n] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', thinkingEffort: 'inherit', maxTokens: 8200 };
         saveSettings(); refreshProfilesDropdown(); loadProfile(n);
         const sel = document.getElementById('scp-profile-select'); if (sel) sel.value = n;
         updateBindingSection(); toastr.success(`Created "${n}"`, EXT_DISPLAY);
@@ -1471,7 +1572,7 @@ export function setupSettingsPanelListeners() {
     document.getElementById('scp-sp-profile-create')?.addEventListener('click', async () => {
         const name = await showCustomDialog({ type: 'prompt', title: 'New Configuration', message: 'Name:', placeholder: 'New Config' }); if (!name?.trim()) return;
         const n = name.trim(); const s = getSettings();
-        s.profiles[n] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', maxTokens: 8200, applyRegexToContext: true };
+        s.profiles[n] = { systemPrompt: '', includeSystemPrompt: true, includeAuthorsNote: true, includeCharacterCard: true, includeUserPersonality: true, contextDepth: 15, localHistoryLimit: 50, connectionSource: 'default', connectionProfileId: '', thinkingEffort: 'inherit', maxTokens: 8200, applyRegexToContext: true };
         saveSettings(); refreshSPProfilesDropdown(); refreshProfilesDropdown(); loadProfile(n); syncSPFromSettings(); updateSettingsUI();
         const sel = document.getElementById('scp-sp-profile-select'); if (sel) sel.value = n;
         updateSPBindingSection(); toastr.success(`Created "${n}"`, EXT_DISPLAY);
@@ -1512,11 +1613,6 @@ export function setupSettingsPanelListeners() {
         const s = getSettings(); const { charId, chatId } = getBindingKey(); const key = `chat_${charId}_${chatId}`;
         if (s.profileBindings[key] === sel.value) delete s.profileBindings[key]; else s.profileBindings[key] = sel.value;
         saveSettings(); updateSPBindingSection(); document.getElementById('scp-sp-bind-chat')?.classList.toggle('active', s.profileBindings[key] === sel.value);
-    });
-
-    // ── SP conn profile ──
-    document.getElementById('scp-sp-conn-profile')?.addEventListener('change', e => {
-        getSettings().connectionProfileId = e.target.value; saveSettings(); syncOverlayUI('connectionProfileId', e.target.value); _markDirty('config');
     });
 
     // ── SP Reset buttons ──
@@ -1599,10 +1695,15 @@ export function setupSettingsPanelListeners() {
     });
     bindOv('scp-sp-ov-custom-url', 'customUrl'); bindOv('scp-sp-ov-custom-key', 'customKey'); bindOv('scp-sp-ov-custom-model', 'customModel');
     bindOvSel('scp-sp-ov-conn-profile', 'connectionProfileId');
+    bindOvSel('scp-sp-ov-thinking-effort', 'thinkingEffort');
     bindOv('scp-sp-ov-max-tokens', 'maxTokens', false, Number); bindOv('scp-sp-ov-history-limit', 'localHistoryLimit', false, Number);
     bindOv('scp-sp-ov-reasoning-trim', 'reasoningTrimStrings'); bindOv('scp-sp-ov-char-edit-prompt', 'charEditPrompt');
     bindOv('scp-sp-ov-lb-manage-prompt', 'lorebookManagePrompt'); bindOv('scp-sp-ov-chat-edit-prompt', 'chatEditPrompt');
     document.getElementById('scp-sp-ov-sysprompt')?.addEventListener('input', e => _syncOvToGlobal('systemPrompt', e.target.value || undefined));
+    document.getElementById('scp-sp-ov-include-char-card')?.addEventListener('change', e => {
+        _syncOvToGlobal('includeCharacterCard', e.target.checked);
+        _syncCharFieldsMasterUI();
+    });
     bindOv('scp-sp-ov-include-persona',    'includeUserPersonality',   true);
     bindOv('scp-sp-ov-include-alt-swipes', 'includeAlternateSwipes',   true);
     bindOv('scp-sp-ov-context-ack-enabled', 'contextAcknowledgementEnabled', true);

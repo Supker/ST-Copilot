@@ -164,14 +164,14 @@ export function showQPIconPicker(anchor, currentIcon, onSelect) {
 // ─── Preset Dropdown ───────────────────────────────────────────
 
 let _activePresetPanel = null;
+let _activePresetOutHandler = null;
+let _activePresetOutTimer = null;
 
 export function openPresetDropdown(triggerEl, groups, onSelect, opts = {}) {
     const { placeholder = 'Search…', width = 320, emptyText = 'Nothing here' } = opts;
 
     if (_activePresetPanel) {
-        _activePresetPanel.remove();
-        _activePresetPanel = null;
-        triggerEl.classList.remove('open');
+        closePresetPanel();
         return;
     }
 
@@ -264,18 +264,28 @@ export function openPresetDropdown(triggerEl, groups, onSelect, opts = {}) {
         if (pr.bottom > window.innerHeight - 8) panel.style.top = `${rect.top - pr.height - 5}px`;
     });
 
-    setTimeout(() => {
+    _activePresetOutTimer = setTimeout(() => {
+        _activePresetOutTimer = null;
+        if (_activePresetPanel !== panel) return;
         const onOut = e => {
             if (!panel.contains(e.target) && e.target !== triggerEl) {
                 closePresetPanel();
-                document.removeEventListener('mousedown', onOut, true);
             }
         };
+        _activePresetOutHandler = onOut;
         document.addEventListener('mousedown', onOut, true);
     }, 0);
 }
 
 export function closePresetPanel() {
+    if (_activePresetOutTimer !== null) {
+        clearTimeout(_activePresetOutTimer);
+        _activePresetOutTimer = null;
+    }
+    if (_activePresetOutHandler) {
+        document.removeEventListener('mousedown', _activePresetOutHandler, true);
+        _activePresetOutHandler = null;
+    }
     if (_activePresetPanel) { _activePresetPanel.remove(); _activePresetPanel = null; }
     document.querySelectorAll('.scp-pdd-trigger.open, .scp-preset-mgr-trigger.open')
         .forEach(el => el.classList.remove('open'));
@@ -650,11 +660,11 @@ export function buildChangelogHTML() {
             `</div>`;
     }
 
-    const celebration = current.version === '3.0.0' ? `<section class="scp-release-hero">
-        <span class="scp-release-eyebrow">The next chapter</span>
-        <h2>ST-Copilot <span>3.0.0</span></h2>
-        <p>Your worlds. Your prompts. Your creative companion.</p>
-        <div class="scp-release-highlights"><span><i class="fa-solid fa-brain"></i> Memory, organized</span><span><i class="fa-solid fa-layer-group"></i> Prompt workspace</span><span><i class="fa-solid fa-diagram-project"></i> Connected worlds</span></div>
+    const celebration = current.version === '3.1.0' ? `<section class="scp-release-hero">
+        <span class="scp-release-eyebrow">Review changes</span>
+        <h2>ST-Copilot <span>3.1.0</span></h2>
+        <p>See what changes and choose what to apply.</p>
+        <div class="scp-release-highlights"><span><i class="fa-solid fa-brain"></i> Thinking effort</span><span><i class="fa-solid fa-layer-group"></i> Diff review</span><span><i class="fa-solid fa-diagram-project"></i> Group lorebooks</span></div>
     </section>` : '';
     return `${celebration}<div class="scp-cl-current">
         <div class="scp-cl-version-badge">✦ Version ${escHtml(current.version)} ${current.date ? '· ' + escHtml(current.date) : ''}</div>

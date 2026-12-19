@@ -78,6 +78,18 @@ export async function evaluateNativeLorebook(options) {
         getTokenCountAsync = cachedTokenize,
         getRegexedString = regexTransform,
         regex_placement = { WORLD_INFO: 5 };
+    const dynamicMacroRe = /(?:roll|random|pick|setvar|addvar|incvar|decvar|setglobalvar|addglobalvar|incglobalvar|decglobalvar|time|date|weekday|isotime|isodate|idle_duration|time_UTC|::=|\+=|-=)/i;
+    const macroTriggerRe = /<(?:user|bot|char|charifnotgroup)>/i;
+    const keySubstituteCache = new Map();
+    const safeSubstitute = (value) => {
+        const str = String(value ?? '');
+        if (!str || (!str.includes('{{') && !macroTriggerRe.test(str))) return str;
+        if (dynamicMacroRe.test(str)) return substituteParams(str);
+        if (keySubstituteCache.has(str)) return keySubstituteCache.get(str);
+        const out = substituteParams(str);
+        if (keySubstituteCache.size < 2000) keySubstituteCache.set(str, out);
+        return out;
+    };
     const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, (character) => '\\' + character);
     const shouldWIAddPrompt = false,
         NOTE_MODULE_NAME = '2_floating_prompt',
@@ -170,6 +182,14 @@ export async function evaluateNativeLorebook(options) {
 
         #startDepth = 0;
 
+        #scanCache = new Map();
+
+        #lowerCache = new Map();
+
+        #regexCache = new Map();
+
+        #wordRegexCache = new Map();
+
         constructor(messages, globalScanData) {
             this.#initDepthBuffer(messages);
             this.#globalScanData = globalScanData;
@@ -188,7 +208,11 @@ export async function evaluateNativeLorebook(options) {
 
         #transformString(str, entry) {
             const caseSensitive = entry.caseSensitive ?? world_info_case_sensitive;
-            return caseSensitive ? str : str.toLowerCase();
+            if (caseSensitive) return str;
+            if (this.#lowerCache.has(str)) return this.#lowerCache.get(str);
+            const lowered = str.toLowerCase();
+            if (this.#lowerCache.size < 2000) this.#lowerCache.set(str, lowered);
+            return lowered;
         }
 
         get(entry, scanState) {
@@ -205,6 +229,21 @@ export async function evaluateNativeLorebook(options) {
             if (depth > MAX_SCAN_DEPTH) {
                 console.warn(`[WI] Invalid WI scan depth ${depth}. Truncating to ${MAX_SCAN_DEPTH}`);
                 depth = MAX_SCAN_DEPTH;
+            }
+
+            scanInfo.set(entry, { state: scanState, loop: currentLoop, depth, start: this.#startDepth });
+
+            const flagsMask =
+                (entry.matchPersonaDescription ? 1 : 0) |
+                (entry.matchCharacterDescription ? 2 : 0) |
+                (entry.matchCharacterPersonality ? 4 : 0) |
+                (entry.matchCharacterDepthPrompt ? 8 : 0) |
+                (entry.matchScenario ? 16 : 0) |
+                (entry.matchCreatorNotes ? 32 : 0);
+            const recurseLen = scanState !== scan_state.MIN_ACTIVATIONS ? this.#recurseBuffer.length : 0;
+            const cacheKey = `${depth}|${this.#startDepth}|${flagsMask}|${this.#injectBuffer.length}|${recurseLen}`;
+            if (this.#scanCache.has(cacheKey)) {
+                return this.#scanCache.get(cacheKey);
             }
 
             const MATCHER = '\x01';
@@ -234,11 +273,11 @@ export async function evaluateNativeLorebook(options) {
                 result += JOINER + this.#injectBuffer.join(JOINER);
             }
 
-            if (this.#recurseBuffer.length > 0 && scanState !== scan_state.MIN_ACTIVATIONS) {
+            if (recurseLen > 0) {
                 result += JOINER + this.#recurseBuffer.join(JOINER);
             }
 
-            scanInfo.set(entry, { state: scanState, loop: currentLoop, depth, start: this.#startDepth });
+            if (this.#scanCache.size < 256) this.#scanCache.set(cacheKey, result);
             return result;
         }
 
@@ -248,8 +287,15 @@ export async function evaluateNativeLorebook(options) {
             return matched;
         }
         _matchKeys(haystack, needle, entry) {
-            const keyRegex = parseRegexFromString(needle);
+            let keyRegex;
+            if (this.#regexCache.has(needle)) {
+                keyRegex = this.#regexCache.get(needle);
+            } else {
+                keyRegex = parseRegexFromString(needle) || null;
+                if (this.#regexCache.size < 2000) this.#regexCache.set(needle, keyRegex);
+            }
             if (keyRegex) {
+                if (keyRegex.global || keyRegex.sticky) keyRegex.lastIndex = 0;
                 return keyRegex.test(haystack);
             }
 
@@ -263,7 +309,11 @@ export async function evaluateNativeLorebook(options) {
                 if (keyWords.length > 1) {
                     return haystack.includes(transformedString);
                 } else {
-                    const regex = new RegExp(`(?:^|\\W)(${escapeRegex(transformedString)})(?:$|\\W)`);
+                    let regex = this.#wordRegexCache.get(transformedString);
+                    if (!regex) {
+                        regex = new RegExp(`(?:^|\\W)(${escapeRegex(transformedString)})(?:$|\\W)`);
+                        if (this.#wordRegexCache.size < 2000) this.#wordRegexCache.set(transformedString, regex);
+                    }
                     if (regex.test(haystack)) {
                         return true;
                     }
@@ -799,29 +849,45 @@ export async function evaluateNativeLorebook(options) {
                     }
                 }
 
-                if (entry.characterFilter && entry.characterFilter?.names?.length > 0) {
-                    const nameIncluded = entry.characterFilter.names.includes(getCharaFilename());
-                    const filtered = entry.characterFilter.isExclude ? nameIncluded : !nameIncluded;
-
-                    if (filtered) {
-                        log('filtered out by character');
-                        continue;
+                if (Array.isArray(entry.characterFilter)) {
+                    if (typeof context.characterFilters?.evaluateCharacterFilter === 'function') {
+                        const tagKey = getTagKeyForEntity(this_chid);
+                        const characterTags = tagKey && Array.isArray(context.tagMap?.[tagKey]) ? context.tagMap[tagKey] : [];
+                        const allowed = context.characterFilters.evaluateCharacterFilter(entry.characterFilter, {
+                            character: characters[this_chid],
+                            characterTags,
+                            persona: context.persona,
+                        });
+                        if (!allowed) {
+                            log('filtered out by character filter');
+                            continue;
+                        }
                     }
-                }
+                } else {
+                    if (entry.characterFilter && entry.characterFilter?.names?.length > 0) {
+                        const nameIncluded = entry.characterFilter.names.includes(getCharaFilename());
+                        const filtered = entry.characterFilter.isExclude ? nameIncluded : !nameIncluded;
 
-                if (entry.characterFilter && entry.characterFilter?.tags?.length > 0) {
-                    const tagKey = getTagKeyForEntity(this_chid);
+                        if (filtered) {
+                            log('filtered out by character');
+                            continue;
+                        }
+                    }
 
-                    if (tagKey) {
-                        const tagMapEntry = context.tagMap[tagKey];
+                    if (entry.characterFilter && entry.characterFilter?.tags?.length > 0) {
+                        const tagKey = getTagKeyForEntity(this_chid);
 
-                        if (Array.isArray(tagMapEntry)) {
-                            const includesTag = tagMapEntry.some((tag) => entry.characterFilter.tags.includes(tag));
-                            const filtered = entry.characterFilter.isExclude ? includesTag : !includesTag;
+                        if (tagKey) {
+                            const tagMapEntry = context.tagMap[tagKey];
 
-                            if (filtered) {
-                                log('filtered out by tag');
-                                continue;
+                            if (Array.isArray(tagMapEntry)) {
+                                const includesTag = tagMapEntry.some((tag) => entry.characterFilter.tags.includes(tag));
+                                const filtered = entry.characterFilter.isExclude ? includesTag : !includesTag;
+
+                                if (filtered) {
+                                    log('filtered out by tag');
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -907,7 +973,7 @@ export async function evaluateNativeLorebook(options) {
                 const textToScan = buffer.get(entry, scanState);
 
                 let primaryKeyMatch = entry.key.find((key) => {
-                    const substituted = substituteParams(key);
+                    const substituted = safeSubstitute(key);
                     return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);
                 });
 
@@ -939,7 +1005,7 @@ export async function evaluateNativeLorebook(options) {
                     let hasAnyMatch = false;
                     let hasAllMatch = true;
                     for (let keysecondary of entry.keysecondary) {
-                        const secondarySubstituted = substituteParams(keysecondary);
+                        const secondarySubstituted = safeSubstitute(keysecondary);
                         const hasSecondaryMatch =
                             secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);
 
@@ -1048,7 +1114,7 @@ export async function evaluateNativeLorebook(options) {
                     continue;
                 }
 
-                entry.content = substituteParams(entry.content);
+                entry.content = safeSubstitute(entry.content);
                 newContent += `${entry.content}\n`;
 
                 if (!entry.ignoreBudget && textToScanTokens + (await getTokenCountAsync(newContent)) >= budget) {
@@ -1550,7 +1616,7 @@ export async function evaluateNativeLorebook(options) {
             if (
                 !entry.characterFilter ||
                 typeof entry.characterFilter !== 'object' ||
-                Array.isArray(entry.characterFilter)
+                (Array.isArray(entry.characterFilter) && !context.characterFilters)
             ) {
                 entry.characterFilter = {
                     isExclude: false,

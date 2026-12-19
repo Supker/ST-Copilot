@@ -23,6 +23,7 @@ export const LOREBOOK_SETTINGS = [
     'sticky',
     'cooldown',
     'delay',
+    'characterFilter',
 ];
 export const LOREBOOK_INSTRUCTIONS = `Native SillyTavern entry settings (omit unmodified fields):
 - position: 0 Before Char, 1 After Char, 2 Before Author's Note, 3 After Author's Note, 4 In-chat at Depth, 5 Before Examples, 6 After Examples, 7 Outlet (set outlet_name).
@@ -45,6 +46,33 @@ export function patchLorebookSettings(entry, change) {
             entry.constant = value === 'constant';
             entry.vectorized = value === 'vectorized';
             entry.selective = true;
+            continue;
+        }
+        if (key === 'characterFilter') {
+            if (value === null || value === undefined) {
+                delete entry.characterFilter;
+                continue;
+            }
+            if (typeof value !== 'object' || Array.isArray(value)) {
+                throw new Error('Invalid character filter.');
+            }
+            if (value.isExclude !== undefined && typeof value.isExclude !== 'boolean') {
+                throw new Error('Invalid character filter exclusion flag.');
+            }
+            if (value.names !== undefined && (!Array.isArray(value.names) || value.names.some((v) => typeof v !== 'string'))) {
+                throw new Error('Invalid character filter names list.');
+            }
+            if (value.tags !== undefined && (!Array.isArray(value.tags) || value.tags.some((v) => typeof v !== 'string'))) {
+                throw new Error('Invalid character filter tags list.');
+            }
+            const isExclude = !!value.isExclude;
+            const names = [...new Set((value.names || []).map((v) => v.trim()).filter(Boolean))];
+            const tags = [...new Set((value.tags || []).map((v) => v.trim()).filter(Boolean))];
+            if (!isExclude && !names.length && !tags.length) {
+                delete entry.characterFilter;
+            } else {
+                entry.characterFilter = { isExclude, names, tags };
+            }
             continue;
         }
         if (key === 'outletName') {
@@ -324,5 +352,184 @@ export function lorebookSettingsControls(base, change, { proposal = false } = {}
         wrap.append(f);
     }
     updateConditionalVisibility();
+
+    if (!proposal) {
+        const rawInitial = Object.hasOwn(change, 'characterFilter') ? change.characterFilter : base.characterFilter;
+        const normalizeCF = (cf) => ({
+            isExclude: !!(cf && typeof cf === 'object' && !Array.isArray(cf) && cf.isExclude),
+            names: new Set(Array.isArray(cf?.names) ? cf.names.map((v) => String(v).trim()).filter(Boolean) : []),
+            tags: new Set(Array.isArray(cf?.tags) ? cf.tags.map((v) => String(v).trim()).filter(Boolean) : []),
+        });
+        const cfState = normalizeCF(rawInitial);
+
+        const ctx = (() => {
+            try { return typeof SillyTavern !== 'undefined' ? SillyTavern.getContext?.() || {} : {}; }
+            catch { return {}; }
+        })();
+        const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
+        const tagsList = Array.isArray(ctx.tags) ? ctx.tags : [];
+
+        const charMap = new Map();
+        for (const c of characters) {
+            if (!c) continue;
+            const key = c.avatar ? String(c.avatar).replace(/\.[^/.]+$/, '') : String(c.name || '').trim();
+            if (!key) continue;
+            const display = c.name && c.name !== key ? `${c.name} (${key})` : key;
+            charMap.set(key, display);
+        }
+        for (const savedName of cfState.names) {
+            if (!charMap.has(savedName)) charMap.set(savedName, `${savedName} (missing)`);
+        }
+
+        const tagMap = new Map();
+        for (const t of tagsList) {
+            if (!t || t.id === undefined || t.id === null) continue;
+            tagMap.set(String(t.id), `[Tag] ${t.name || t.id}`);
+        }
+        for (const savedTag of cfState.tags) {
+            if (!tagMap.has(savedTag)) tagMap.set(savedTag, `[Tag] ${savedTag} (missing)`);
+        }
+
+        const details = el('details', null, 'scp-lb-charfilter-section');
+        if (cfState.isExclude || cfState.names.size || cfState.tags.size) details.open = true;
+
+        const summary = el('summary', null, 'scp-lb-cf-summary');
+        const summaryTitle = el('span', 'Filter to Characters / Tags', 'scp-lb-cf-title');
+        const badge = el('span', '', 'scp-lb-cf-badge');
+        summary.append(summaryTitle, badge);
+        details.append(summary);
+
+        const body = el('div', null, 'scp-lb-cf-body');
+        const controls = el('div', null, 'scp-lb-cf-controls');
+        const modeSelect = select(
+            [
+                ['false', 'Include only selected (Filter to)'],
+                ['true', 'Exclude selected'],
+            ],
+            String(cfState.isExclude),
+        );
+        modeSelect.dataset.setting = 'characterFilterMode';
+        const clearBtn = el('button', 'Clear', 'scp-action-btn scp-lb-cf-clear');
+        clearBtn.type = 'button';
+        controls.append(modeSelect, clearBtn);
+
+        const chips = el('div', null, 'scp-lb-cf-chips');
+        const searchInp = input('', 'search');
+        searchInp.placeholder = 'Search characters or tags…';
+        searchInp.setAttribute('aria-label', 'Search characters or tags');
+        const list = el('div', null, 'scp-lb-cf-list');
+
+        const commitCF = () => {
+            const names = [...cfState.names];
+            const tags = [...cfState.tags];
+            if (!cfState.isExclude && !names.length && !tags.length) {
+                change.characterFilter = null;
+            } else {
+                change.characterFilter = { isExclude: cfState.isExclude, names, tags };
+            }
+            updateBadgeAndChips();
+        };
+
+        const updateBadgeAndChips = () => {
+            const nChars = cfState.names.size;
+            const nTags = cfState.tags.size;
+            const total = nChars + nTags;
+            const parts = [];
+            if (nChars) parts.push(`${nChars} char${nChars === 1 ? '' : 's'}`);
+            if (nTags) parts.push(`${nTags} tag${nTags === 1 ? '' : 's'}`);
+            if (!total && !cfState.isExclude) {
+                badge.textContent = 'None';
+                badge.classList.remove('is-active', 'is-exclude');
+            } else {
+                badge.textContent = `${cfState.isExclude ? 'Exclude' : 'Include'}: ${parts.join(', ') || 'none selected'}`;
+                badge.classList.add('is-active');
+                badge.classList.toggle('is-exclude', cfState.isExclude);
+            }
+            clearBtn.style.display = total || cfState.isExclude ? '' : 'none';
+
+            chips.replaceChildren();
+            for (const key of cfState.names) {
+                const chip = el('span', null, 'scp-lb-cf-chip');
+                const lbl = el('span', charMap.get(key) || key);
+                const rm = el('button', '×', 'scp-lb-cf-chip-rm');
+                rm.type = 'button';
+                rm.setAttribute('aria-label', `Remove ${key}`);
+                rm.addEventListener('click', () => {
+                    cfState.names.delete(key);
+                    const box = list.querySelector(`input[data-cf-type="character"][data-cf-key="${CSS?.escape ? CSS.escape(key) : key}"]`);
+                    if (box) box.checked = false;
+                    commitCF();
+                });
+                chip.append(lbl, rm);
+                chips.append(chip);
+            }
+            for (const id of cfState.tags) {
+                const chip = el('span', null, 'scp-lb-cf-chip scp-lb-cf-chip-tag');
+                const lbl = el('span', tagMap.get(id) || `[Tag] ${id}`);
+                const rm = el('button', '×', 'scp-lb-cf-chip-rm');
+                rm.type = 'button';
+                rm.setAttribute('aria-label', `Remove tag ${id}`);
+                rm.addEventListener('click', () => {
+                    cfState.tags.delete(id);
+                    const box = list.querySelector(`input[data-cf-type="tag"][data-cf-key="${CSS?.escape ? CSS.escape(id) : id}"]`);
+                    if (box) box.checked = false;
+                    commitCF();
+                });
+                chip.append(lbl, rm);
+                chips.append(chip);
+            }
+        };
+
+        const renderList = () => {
+            const q = searchInp.value.trim().toLowerCase();
+            list.replaceChildren();
+            let shown = 0;
+            const addGroup = (map, type, set) => {
+                for (const [key, label] of map.entries()) {
+                    if (q && !label.toLowerCase().includes(q) && !key.toLowerCase().includes(q)) continue;
+                    shown++;
+                    const row = el('label', null, 'scp-lb-cf-item');
+                    const box = document.createElement('input');
+                    box.type = 'checkbox';
+                    box.checked = set.has(key);
+                    box.dataset.cfType = type;
+                    box.dataset.cfKey = key;
+                    box.addEventListener('change', () => {
+                        if (box.checked) set.add(key);
+                        else set.delete(key);
+                        commitCF();
+                    });
+                    row.append(box, el('span', label));
+                    list.append(row);
+                }
+            };
+            addGroup(charMap, 'character', cfState.names);
+            addGroup(tagMap, 'tag', cfState.tags);
+            if (!shown) {
+                list.append(el('div', q ? 'No matching characters or tags.' : 'No characters or tags available.', 'scp-lb-cf-empty'));
+            }
+        };
+
+        modeSelect.addEventListener('change', () => {
+            cfState.isExclude = modeSelect.value === 'true';
+            commitCF();
+        });
+        clearBtn.addEventListener('click', () => {
+            cfState.isExclude = false;
+            cfState.names.clear();
+            cfState.tags.clear();
+            modeSelect.value = 'false';
+            renderList();
+            commitCF();
+        });
+        searchInp.addEventListener('input', renderList);
+
+        renderList();
+        updateBadgeAndChips();
+        body.append(controls, chips, searchInp, list);
+        details.append(body);
+        wrap.append(details);
+    }
+
     return wrap;
 }

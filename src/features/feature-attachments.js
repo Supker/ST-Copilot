@@ -125,11 +125,23 @@ export function _renderAttachmentPreviews() {
 
 let _lightboxEl = null;
 let _lightboxScale = 1;
+let _lightboxEscHandler = null;
+
+function _closeLightbox() {
+    if (_lightboxEscHandler) {
+        document.removeEventListener('keydown', _lightboxEscHandler);
+        _lightboxEscHandler = null;
+    }
+    if (_lightboxEl) {
+        _lightboxEl.remove();
+        _lightboxEl = null;
+    }
+}
 
 export function _openImageLightbox(att) {
     _dbgAdd('ATTACHMENT_LIGHTBOX_OPEN', { isImage: true });
 
-    if (_lightboxEl) _lightboxEl.remove();
+    _closeLightbox();
     _lightboxScale = 1;
 
     const overlay = document.createElement('div');
@@ -156,17 +168,18 @@ export function _openImageLightbox(att) {
         img.style.cursor = _lightboxScale > 1 ? 'zoom-out' : 'zoom-in';
     });
     overlay.addEventListener('click', e => {
-        if (e.target === overlay) { overlay.remove(); _lightboxEl = null; }
+        if (e.target === overlay) _closeLightbox();
     });
-    document.addEventListener('keydown', function onEsc(e) {
-        if (e.key === 'Escape') { overlay.remove(); _lightboxEl = null; document.removeEventListener('keydown', onEsc); }
-    });
+    _lightboxEscHandler = e => {
+        if (e.key === 'Escape') _closeLightbox();
+    };
+    document.addEventListener('keydown', _lightboxEscHandler);
 }
 
 export async function _openTextLightbox(att) {
     _dbgAdd('ATTACHMENT_LIGHTBOX_OPEN', { isImage: false });
 
-    if (_lightboxEl) _lightboxEl.remove();
+    _closeLightbox();
     const overlay = document.createElement('div');
     overlay.className = 'scp-lightbox';
     _lightboxEl = overlay;
@@ -182,8 +195,9 @@ export async function _openTextLightbox(att) {
 
     overlay.appendChild(pre);
     document.body.appendChild(overlay);
-    overlay.addEventListener('click', e => { if (e.target === overlay) { overlay.remove(); _lightboxEl = null; }});
-    document.addEventListener('keydown', function onEsc(e) { if (e.key === 'Escape') { overlay.remove(); _lightboxEl = null; document.removeEventListener('keydown', onEsc); }});
+    overlay.addEventListener('click', e => { if (e.target === overlay) _closeLightbox(); });
+    _lightboxEscHandler = e => { if (e.key === 'Escape') _closeLightbox(); };
+    document.addEventListener('keydown', _lightboxEscHandler);
 }
 
 export async function _addAttachments(files) {

@@ -7,6 +7,7 @@ import { getTagsForCharacter, getUserPersona, getAuthorsNote } from '../utils/ut
 import { _getAspectEvolutiaCharFields, _getAspectEvolutiaPersonaFields } from '../integrations/integ-evolutia.js';
 
 export function getEffectiveCharField(settings, k) {
+    if (settings?.includeCharacterCard === false) return false;
     const ovKey = 'charField_' + k;
     if (settings[ovKey] !== undefined) return settings[ovKey];
     return !!(settings.charEditFields || {})[k];
@@ -50,8 +51,8 @@ export function getActiveCharacterEntities() {
         }
     };
 
-    if (ctx.groupId) {
-        const group = (ctx.groups || []).find(g => g.id === ctx.groupId);
+    if (ctx.groupId != null && ctx.groupId !== '') {
+        const group = (ctx.groups || []).find(g => String(g.id) === String(ctx.groupId));
         (group?.members || []).forEach(m => {
             const avatarId = typeof m === 'string' ? m : (m?.avatar || m?.id);
             pushChar((ctx.characters || []).find(c => c.avatar === avatarId));
@@ -86,6 +87,10 @@ function buildSingleCharacterBlock(settings, entity) {
         creator_notes: d.creator_notes || char.creator_notes || char.creatorcomment,
     };
 
+    if (settings.stripCreatorNotesHtml !== false && typeof simple.creator_notes === 'string') {
+        simple.creator_notes = stripCreatorNotesMarkup(simple.creator_notes);
+    }
+
     const isMainChar = char.avatar === ctx.characters?.[ctx.characterId]?.avatar;
     if (isMainChar && getSettings().useAspectEvolutia) {
         const aeFields = _getAspectEvolutiaCharFields();
@@ -118,7 +123,27 @@ function buildSingleCharacterBlock(settings, entity) {
     return `<character name="${escHtml(char.name)}">\n${parts.join('\n\n')}\n</character>`;
 }
 
+/** Remove embedded markup and executable/style content from Creator's Notes for context only. */
+export function stripCreatorNotesMarkup(value) {
+    if (typeof value !== 'string' || !value) return '';
+    const decodeEntities = source => source.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity, code) => {
+        if (code[0] === '#') {
+            const number = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+            return Number.isInteger(number) && number >= 0 && number <= 0x10ffff ? String.fromCodePoint(number) : '';
+        }
+        return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' })[code.toLowerCase()];
+    });
+    const text = decodeEntities(value)
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+        // A quoted attribute can contain '>' without ending the tag.
+        .replace(/<\/?([a-z][\w:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
+            (_, tag) => /^(?:br|p|div|li|tr|h[1-6]|blockquote|pre|section|article|hr)$/i.test(tag) ? '\n' : ' ');
+    return text.split('\n').map(line => line.replace(/[\t\f\v ]+/g, ' ').trim()).filter(Boolean).join('\n').trim();
+}
+
 export function buildCharacterContextBlock(settings) {
+    if (settings?.includeCharacterCard === false) return '';
     const entities = getActiveCharacterEntities();
     if (!entities.length) return '';
     const excluded = new Set(settings.charMgrExcluded || []);
@@ -156,7 +181,7 @@ export function buildCharEditAIInstructions(settings, { previewState = null } = 
     }
 
     const rawCharEditPrompt = settings.charEditPrompt
-        ? expandReadOnlyPromptMacros(settings.charEditPrompt, { settings, previewState })
+        ? expandReadOnlyPromptMacros(settings.charEditPrompt, { settings, previewState, keepNames: true })
         : DEFAULT_CHAR_EDIT_DIRECTIVE.trim();
     const base = rawCharEditPrompt
         .replace('{{char_edit_fields}}', enabledFields)
@@ -366,7 +391,13 @@ function _matchTagsWithAttrs(xml, tagName) {
         const open = /^\s*([A-Za-z][\w:-]*)([\s\S]*)$/.exec(token);
         if (!open) { cursor = end + 1; continue; }
         const selfClosing = /\/\s*$/.test(open[2]);
-        if (!selfClosing) stack.push({ name: open[1], attrs: open[2], start, contentStart: end + 1 });
+        const name = open[1];
+        // When already inside the target tag, ignore unrelated inner XML/HTML/RP tags (e.g. <setting_overview>, <START>, <br>)
+        // so unclosed inner tags never break matching the outer closing tag, while still ignoring target tags nested inside unknown outer tags.
+        if (stack.length && stack[0].name === tagName && name !== tagName) {
+            cursor = end + 1; continue;
+        }
+        if (!selfClosing) stack.push({ name, attrs: open[2], start, contentStart: end + 1 });
         cursor = end + 1;
     }
     return out;
@@ -576,7 +607,7 @@ export function replaceCharacterChangesAtSourceSlots(text, updates) {
         if (matches.length !== 1 || !Number.isInteger(matches[0].sourceContentStart) || !Number.isInteger(matches[0].sourceContentEnd)) return null;
         const current = matches[0];
         if (current.sourceTagName !== update.sourceTagName || current.action !== update.action || current.field !== update.field) return null;
-        const renderPatchGroup = patches => (patches || []).map(patch => `\n<<<<<<< SEARCH\n${_encodeCharacterTagText(patch.search || '')}\n=======\n${_encodeCharacterTagText(patch.replace || '')}\n>>>>>>> REPLACE\n`).join('');
+        const renderPatchGroup = patches => (patches || []).map(patch => `\n<<<<<<< SEARCH\n${_encodeCharacterTagText(patch.search || patch.anchor || '')}\n=======\n${_encodeCharacterTagText(patch.replace || '')}\n>>>>>>> REPLACE\n`).join('');
         if (update.action === 'replace') {
             const ranges = current.sourceRanges?.length ? current.sourceRanges : [{ sourceContentStart: current.sourceContentStart, sourceContentEnd: current.sourceContentEnd, patchCount: (current.patches || []).length }];
             let patchIndex = 0;
@@ -634,57 +665,39 @@ export function replaceCharacterChangesAtSourceSlots(text, updates) {
 
 export function hasOpaqueCharacterChangeSource(text) {
     const blocks = _findFencedBlocks(text, _EDIT_BLOCK_NAMES);
-    const supported = new Set(['replace', 'overwrite', 'append_text', 'append', 'prepend']);
-    const acceptedTagStarts = new Set();
-    for (const change of parseCharChangesFromText(text) || []) {
-        for (const range of change.sourceRanges || []) if (Number.isInteger(range.sourceTagStart)) acceptedTagStarts.add(range.sourceTagStart);
-        if (Number.isInteger(change.sourceTagStart)) acceptedTagStarts.add(change.sourceTagStart);
-    }
-    for (const block of blocks) {
-        const body = block.content;
-        const contentOffset = block.start + block.raw.indexOf(block.content);
-        const stack = [];
-        let cursor = 0;
-        while (cursor < body.length) {
-            const start = body.indexOf('<', cursor);
-            if (start < 0) break;
-            if (body.startsWith('<!--', start)) {
-                const end = body.indexOf('-->', start + 4);
-                if (end < 0) return true;
-                cursor = end + 3; continue;
+    if (!blocks.length) return false;
+    const parsed = parseCharChangesFromText(text) || [];
+    for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
+        const body = blocks[blockIndex].content;
+        const ranges = [];
+        for (const change of parsed) {
+            if (change.sourceBlockIndex !== blockIndex) continue;
+            for (const range of change.sourceRanges || []) {
+                if (Number.isInteger(range.start) && Number.isInteger(range.end) && range.end > range.start) {
+                    ranges.push([range.start, range.end]);
+                }
             }
-            if (body.startsWith('<![CDATA[', start)) {
-                const end = body.indexOf(']]>', start + 9);
-                if (end < 0) return true;
-                cursor = end + 3; continue;
-            }
-            if (!/[A-Za-z/!?]/.test(body[start + 1] || '')) { cursor = start + 1; continue; }
-            let end = start + 1, quote = null;
-            for (; end < body.length; end++) {
-                const ch = body[end];
-                if (quote) { if (ch === quote) quote = null; }
-                else if (ch === '"' || ch === "'") quote = ch;
-                else if (ch === '>') break;
-            }
-            if (end >= body.length || quote) return true;
-            const token = body.slice(start + 1, end);
-            const close = /^\s*\/\s*([A-Za-z][\w:-]*)/.exec(token);
-            if (close) {
-                const top = stack.pop();
-                if (!top || top.name !== close[1]) return true;
-                if (!stack.length && supported.has(top.name) && !acceptedTagStarts.has(contentOffset + top.start)) return true;
-                cursor = end + 1; continue;
-            }
-            const open = /^\s*([A-Za-z][\w:-]*)([\s\S]*)$/.exec(token);
-            if (!open) return true;
-            const name = open[1];
-            const attrs = open[2] || '';
-            if (!supported.has(name) || !/\bfield\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/.test(attrs) || stack.length) return true;
-            if (/\/\s*$/.test(attrs)) return true;
-            stack.push({ name, start });
-            cursor = end + 1;
         }
-        if (stack.length) return true;
+        ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const merged = [];
+        for (const [start, end] of ranges) {
+            if (merged.length && start <= merged[merged.length - 1][1]) {
+                merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], end);
+            } else {
+                merged.push([start, end]);
+            }
+        }
+        let cursor = 0;
+        const outsideParts = [];
+        for (const [start, end] of merged) {
+            if (start > cursor) outsideParts.push(body.slice(cursor, start));
+            cursor = Math.max(cursor, end);
+        }
+        if (cursor < body.length) outsideParts.push(body.slice(cursor));
+        for (const part of outsideParts) {
+            const withoutComments = part.replace(/<!--[\s\S]*?-->/g, '');
+            if (withoutComments.includes('<!--') || withoutComments.trim()) return true;
+        }
     }
     return false;
 }
@@ -860,7 +873,7 @@ export function resolveCharacterByAvatar(ctx, avatar) {
 
 /** Capture only fields whose target identity and write API are stable enough for exact undo. */
 export function captureCharacterUndoPlan(char, change) {
-    const regularFields = new Set(['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions']);
+    const regularFields = new Set(['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes', 'system_prompt', 'post_history_instructions']);
     if (!char?.avatar || !change?.field || (!regularFields.has(change.field) && change.field !== 'alternate_greetings')) {
         return { reversible: false, reason: 'This character field does not have a conflict-checked undo adapter.' };
     }
@@ -879,7 +892,7 @@ export function captureCharacterUndoPlan(char, change) {
             else if (change.action === 'replace') {
                 let next = current;
                 for (const patch of (change.patches || [])) {
-                    const result = applySearchReplaceToField(next, patch.search || '', patch.replace || '');
+                    const result = applySearchReplaceToField(next, patch.search || patch.anchor || '', patch.replace || '');
                     if (!result.matched) return { reversible: false, reason: 'An alternate greeting anchor was not uniquely matched.' };
                     next = result.result;
                 }
@@ -894,13 +907,14 @@ export function captureCharacterUndoPlan(char, change) {
         else if (change.action === 'replace') {
             after = current;
             for (const patch of (change.patches || [])) {
-                const result = applySearchReplaceToField(after, patch.search || '', patch.replace || '');
+                const result = applySearchReplaceToField(after, patch.search || patch.anchor || '', patch.replace || '');
                 if (!result.matched) return { reversible: false, reason: 'A character field anchor was not uniquely matched.' };
                 after = result.result;
             }
         } else return { reversible: false, reason: 'This character action cannot be safely reversed.' };
     }
-    return { reversible: true, undoData: { avatar: char.avatar, field: change.field, before, after } };
+    if (change.field === 'name') after = after.trim();
+    return { reversible: true, undoData: { avatar: char.avatar, field: change.field, before, after, ...(change.field === 'name' ? { nameMode: 'display' } : {}) } };
 }
 
 /** Is this character the one currently selected in SillyTavern? */
@@ -941,6 +955,7 @@ export function saveCharacterField(char, fieldId, newValue, { journaled = false,
     if (fieldId === 'name') {
         newValue = typeof newValue === 'string' ? newValue.trim() : '';
         if (!newValue) return Promise.reject(new Error('Character name cannot be empty.'));
+        if (newValue === '.') return Promise.reject(new Error('Enter a valid character name.'));
     }
     const expected = JSON.stringify(expectedValue), value = structuredClone(newValue);
     const noteContext = fieldId === 'authors_note' ? SillyTavern.getContext() : null;
@@ -953,7 +968,7 @@ export function saveCharacterField(char, fieldId, newValue, { journaled = false,
             if (context.chatMetadata !== noteMetadata || context.chat !== noteChat || JSON.stringify(getAuthorsNote()) !== expected) throw new Error("Author's Note changed while waiting for its write lock.");
         }
         if (!isCurrent() || (char?.avatar && (resolveCharacterByAvatar(SillyTavern.getContext(), char.avatar) !== char || JSON.stringify(getCharFieldValue(char, fieldId)) !== expected))) throw new Error('Character target changed while waiting for its write lock.');
-        if (journaled && !['description','personality','scenario','first_mes','mes_example','creator_notes','system_prompt','post_history_instructions','alternate_greetings'].includes(fieldId)) { const error = new Error('Journal writes are unavailable for this field: its target cannot be restored safely. No character data was changed.'); error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error; }
+        if (journaled && !['name','description','personality','scenario','first_mes','mes_example','creator_notes','system_prompt','post_history_instructions','alternate_greetings'].includes(fieldId)) { const error = new Error('Journal writes are unavailable for this field: its target cannot be restored safely. No character data was changed.'); error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error; }
         return _saveCharacterField(char, fieldId, value, { personaId });
     });
 }
@@ -1096,7 +1111,7 @@ async function _saveCharacterField(char, fieldId, newValue, { personaId = null }
         value: newValue
     };
 
-    const res = await fetch('/api/characters/edit-attribute', {
+    let res = await fetch('/api/characters/edit-attribute', {
         method: 'POST',
         headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1105,14 +1120,14 @@ async function _saveCharacterField(char, fieldId, newValue, { personaId = null }
         const errText = await res.text().catch(() => '');
         if (res.status === 400 && /invalid field/i.test(errText)) {
             // Field missing from an older card (e.g. system_prompt): merge it in instead.
-            const res2 = await fetch('/api/characters/merge-attributes', {
+            res = await fetch('/api/characters/merge-attributes', {
                 method: 'POST',
                 headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
                 body: JSON.stringify({ avatar: char.avatar, data: { [fieldId]: newValue } }),
             });
-            if (!res2.ok) {
-                const err2 = await res2.text().catch(() => res2.statusText);
-                throw new Error(`HTTP ${res2.status}: ${err2 || errText}`);
+            if (!res.ok) {
+                const err2 = await res.text().catch(() => res.statusText);
+                throw new Error(`HTTP ${res.status}: ${err2 || errText}`);
             }
         } else {
             throw new Error(`HTTP ${res.status}${errText ? ': ' + errText : ''}`);
@@ -1137,6 +1152,7 @@ async function _saveCharacterField(char, fieldId, newValue, { personaId = null }
     const liveCtx = SillyTavern.getContext();
     if (_isOpenInEditor(liveCtx, char)) {
         const domMap = {
+            name: 'character_name_pole',
             description: 'description_textarea',
             personality: 'personality_textarea',
             scenario: 'scenario_pole',
@@ -1167,8 +1183,14 @@ async function _saveCharacterField(char, fieldId, newValue, { personaId = null }
 }
 
 export async function createCharacterAPI(data, { journaled = true } = {}) {
-    if (journaled) { const error = new Error('Character creation is unavailable: SillyTavern may return HTTP 200 without a durably created PNG. No character was created.'); error.code = 'JOURNAL_HOST_UNAVAILABLE'; throw error; }
     const ctx = SillyTavern.getContext();
+    const refresh = ctx.getCharacters || window.getCharacters;
+    if (journaled && (typeof refresh !== 'function' || !Array.isArray(ctx.characters))) {
+        const error = new Error('Character refresh is unavailable. HTTP 200 alone cannot confirm creation. No character was created.');
+        error.code = 'JOURNAL_HOST_UNAVAILABLE';
+        throw error;
+    }
+    const existing = new Set(ctx.characters?.map(c => c.avatar));
 
     _dbgAdd('CHAR_CREATE_START', { data });
 
@@ -1185,7 +1207,7 @@ export async function createCharacterAPI(data, { journaled = true } = {}) {
     formData.append('mes_example', data.mes_example || '');
     formData.append('tags', tagsString);
 
-    const headers = ctx.getRequestHeaders();
+    const headers = { ...ctx.getRequestHeaders() };
     delete headers['Content-Type'];
 
     let res;
@@ -1209,24 +1231,24 @@ export async function createCharacterAPI(data, { journaled = true } = {}) {
         throw new Error(`HTTP ${res.status}: ${errText}`);
     }
 
-    const newAvatar = await res.text();
+    const newAvatar = (await res.text()).trim();
     _dbgAdd('CHAR_CREATE_SERVER_OK', { avatar: newAvatar });
-
-    await new Promise(r => setTimeout(r, 400));
-
-    try {
-        if (typeof ctx.getCharacters === 'function') {
-            await ctx.getCharacters();
-        } else if (typeof window.getCharacters === 'function') {
-            await window.getCharacters();
-        }
-    } catch(e) {
-        console.warn('[ST-Copilot-Debug] Failed to reload list of characters:', e);
-        _dbgAdd('CHAR_CREATE_RELOAD_ERR', { error: e.message });
+    if (!/^[^/\\]+\.png$/i.test(newAvatar) || existing.has(newAvatar)) {
+        throw new Error('Character creation outcome is uncertain. Verify the returned avatar before retrying.');
     }
-
-    const chars = ctx.characters || window.characters || [];
-
+    if (journaled) {
+        // A successful creation response alone is insufficient on older hosts.
+        const check = await fetch('/api/characters/get', {
+            method: 'POST', headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ avatar_url: newAvatar }), cache: 'no-store',
+        });
+        const saved = check.ok ? await check.json() : null;
+        if (!saved || saved.avatar !== newAvatar || !saved.name) {
+            throw new Error('Character creation outcome is uncertain. The new card could not be verified.');
+        }
+    }
+    await refresh?.call(ctx);
+    const chars = SillyTavern.getContext().characters || window.characters || [];
     const foundChar = chars.find(c => c.avatar === newAvatar);
     if (foundChar) {
         _dbgAdd('CHAR_CREATE_CACHE_FOUND', { name: foundChar.name, tags: foundChar.tags });

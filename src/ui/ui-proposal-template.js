@@ -1,4 +1,5 @@
 import { I } from '../constants.js';
+import { iconSvg } from './ui-icons.js';
 
 function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -22,11 +23,28 @@ export function createProposalTemplate({ title, count = '', iconHtml = I.book })
     return { card, header, countBadge, dismissButton, list: node('div', 'scp-lb-proposal-list'), footer: node('div', 'scp-lb-proposal-footer') };
 }
 
+export function populateProposalItemMeta(meta, { title = '', action = '', actionIcon = 'edit', titleExtra = [], subtitleExtra = [] } = {}) {
+    const titleRow = node('div', 'scp-lb-proposal-title-row');
+    const titleEl = node('span', 'scp-lb-proposal-name scp-lb-pn-target', title);
+    titleRow.append(titleEl, ...titleExtra.filter(Boolean));
+
+    const actionRow = node('div', 'scp-lb-proposal-action-row');
+    const actionEl = node('span', 'scp-lb-proposal-action');
+    const actionIconEl = node('span', 'scp-lb-proposal-action-icon');
+    actionIconEl.innerHTML = iconSvg(actionIcon);
+    const actionLabelEl = node('span', 'scp-lb-proposal-action-label', action);
+    actionEl.append(actionIconEl, actionLabelEl);
+    actionRow.append(actionEl, ...subtitleExtra.filter(Boolean));
+
+    if (typeof meta.replaceChildren === 'function') meta.replaceChildren(titleRow, actionRow);
+    else { meta.innerHTML = ''; meta.append(titleRow, actionRow); }
+    return { titleRow, titleEl, actionRow, actionEl, actionIconEl, actionLabelEl };
+}
+
 export function createProposalItemTemplate(className = '') {
     const item = node('div', 'scp-lb-proposal-item ' + className);
     const header = node('div', 'scp-lb-proposal-item-header');
     const meta = node('div', 'scp-lb-proposal-item-meta');
-    meta.style.cssText = 'display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap';
     const actions = node('div', 'scp-lb-proposal-item-btns');
     return { item, header, meta, actions };
 }

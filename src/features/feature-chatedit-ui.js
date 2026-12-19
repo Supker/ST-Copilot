@@ -1,3 +1,5 @@
+import { anchorHelp, selectionFor } from '../ui/ui-proposal-review.js';
+import { populateProposalItemMeta } from '../ui/ui-proposal-template.js';
 import { EXT_DISPLAY, I } from '../constants.js';
 import { getSettings, saveSettings, getCurrentSession, addMessage, saveSessionsToMetadata, genId, claimChangeProposalOperations, releaseChangeProposalOperation, isChangeProposalOperationLive, getProposalSwipeIdentity, getAcknowledgedChangeJournal, getChangeJournal, recordChangeProposalEvent, prepareChangeProposalEvent, transitionChangeProposalEvent, captureChangeTargetGuard, isChangeProposalIdUnique } from '../session.js';
 import { bindProposalItemVersion, isProposalSourceIdentityBlocked } from './feature-lorebook-ui.js';
@@ -88,17 +90,17 @@ export function renderChatProposalCard(changes, msgEl) {
     const initialItemStates = itemStates.slice();
 
     const ACTION_LABELS = {
-        add: '<i class="fa-solid fa-square-plus" style="margin-right: 4px;"></i> Add',
-        replace: '<i class="fa-solid fa-pen-to-square" style="margin-right: 4px;"></i> Replace',
-        overwrite: '<i class="fa-solid fa-rotate" style="margin-right: 4px;"></i> Overwrite',
-        prepend: '<i class="fa-solid fa-arrow-up" style="margin-right: 4px;"></i> Prepend',
-        append: '<i class="fa-solid fa-arrow-down" style="margin-right: 4px;"></i> Append',
-        bulk_replace: '<i class="fa-solid fa-list-check" style="margin-right: 4px;"></i> Bulk',
-        regex: '<i class="fa-solid fa-terminal" style="margin-right: 4px;"></i> Regex',
-        delete: '<i class="fa-solid fa-trash" style="margin-right: 4px;"></i> Delete',
-        hide: '<i class="fa-solid fa-eye-slash" style="margin-right: 4px;"></i> Hide',
-        unhide: '<i class="fa-solid fa-eye" style="margin-right: 4px;"></i> Unhide',
-        rename_chat: '<i class="fa-solid fa-tag" style="margin-right: 4px;"></i> Rename Chat'
+        add: { label: 'Add', icon: 'plus' },
+        replace: { label: 'Replace', icon: 'edit' },
+        overwrite: { label: 'Overwrite', icon: 'reset' },
+        prepend: { label: 'Prepend', icon: 'arrowUp' },
+        append: { label: 'Append', icon: 'arrowDown' },
+        bulk_replace: { label: 'Bulk Replace', icon: 'layers' },
+        regex: { label: 'Regex', icon: 'code' },
+        delete: { label: 'Delete', icon: 'trash' },
+        hide: { label: 'Hide', icon: 'eyeOff' },
+        unhide: { label: 'Unhide', icon: 'eye' },
+        rename_chat: { label: 'Rename Chat', icon: 'tag' },
     };
 
     const card = document.createElement('div');
@@ -146,7 +148,7 @@ export function renderChatProposalCard(changes, msgEl) {
         }
         if (change.action === 'add') {
             if (!['user', 'assistant', 'system'].includes(change.role)) return { valid: false, reason: 'Invalid role' };
-            if (change.msg_index < 0 || change.msg_index > stMsgs.length + 1) return { valid: false, reason: 'Index out of bounds' };
+            if (change.msg_index !== undefined && change.msg_index !== null && change.msg_index < 0) return { valid: false, reason: 'Index out of bounds' };
             return { valid: true };
         }
         let startIdx, endIdx;
@@ -242,6 +244,8 @@ export function renderChatProposalCard(changes, msgEl) {
 
     const getChatChangeResult = (change, content) => {
         if (change.action === 'overwrite') return change.content || '';
+        if (change.action === 'prepend') return (change.content || '') + content;
+        if (change.action === 'append') return content + (change.content || '');
         if (change.action === 'replace') {
             let c = content;
             for (const p of (change.patches || [])) {
@@ -313,10 +317,14 @@ export function renderChatProposalCard(changes, msgEl) {
         hdr.className = 'scp-lb-proposal-item-header';
 
         const meta = document.createElement('div');
-        meta.style.cssText = 'display:flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0';
+        meta.className = 'scp-lb-proposal-item-meta';
 
-        const targetDescEl = document.createElement('span');
-        targetDescEl.className = 'scp-lb-proposal-name scp-lb-pn-target';
+        const actionMeta = ACTION_LABELS[c.action] || { label: String(c.action || 'Edit'), icon: 'edit' };
+        const { titleEl: targetDescEl } = populateProposalItemMeta(meta, {
+            title: '',
+            action: actionMeta.label,
+            actionIcon: actionMeta.icon,
+        });
 
         const updateTargetDesc = () => {
             const change = editableChanges[ci];
@@ -337,13 +345,6 @@ export function renderChatProposalCard(changes, msgEl) {
             targetDescEl.textContent = targetDesc;
         };
         updateTargetDesc();
-
-        const actionBadge = document.createElement('span');
-        actionBadge.className = 'scp-lb-proposal-action';
-        actionBadge.innerHTML = ACTION_LABELS[c.action] || c.action;
-
-        meta.appendChild(actionBadge);
-        meta.appendChild(targetDescEl);
 
         const warnEl = document.createElement('div');
         warnEl.style.cssText = 'font-size:10px;color:var(--scp-danger);margin-top:4px;width:100%;display:none;cursor:pointer;';
@@ -441,7 +442,10 @@ export function renderChatProposalCard(changes, msgEl) {
                 e.stopPropagation();
                 if (!currentCard() || isProposalSourceIdentityBlocked(journalSession, editableChanges[ci]) || isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === editableChanges[ci].proposalId))) return;
                 if (itemStates[ci] !== 'pending' || applyBtn.disabled) return;
-                if (getProposalItemVersion(editableChanges[ci]) !== initialItemVersions[ci] && !syncBlockToMessage()) return;
+                if (getProposalItemVersion(editableChanges[ci]) !== initialItemVersions[ci] && !syncBlockToMessage()) {
+                    toastr.warning('[ChatEdit] Could not save your edited draft back into the message source. No chat edit was applied.', EXT_DISPLAY);
+                    return;
+                }
                 const change = structuredClone(editableChanges[ci]);
                 if (editableChanges[ci].previewTargets) change.previewTargets = editableChanges[ci].previewTargets.slice();
                 change.sourceItemVersion = getProposalItemVersion(change);
@@ -468,9 +472,12 @@ export function renderChatProposalCard(changes, msgEl) {
                     })) throw new Error('The pending journal entry could not be confirmed. No chat edit was applied.');
                     const liveValidation = module.validateLiveBulkChatChange(change, SillyTavern.getContext().chat || []);
                     if (!liveValidation.valid) throw new Error(liveValidation.reason);
-                    hostApplyStarted = true;
                     if (!currentCard()) return;
-                    const saved = await module.applyChatChanges([change], card.dataset.for, { deferReport: true, journaled: true });
+                    const saved = await module.applyChatChanges([change], card.dataset.for, {
+                        deferReport: true,
+                        journaled: true,
+                        onHostWriteStart: () => { hostApplyStarted = true; },
+                    });
                     if (!currentCard()) return;
                     const outcome = saved.find(entry => entry.proposalId === change.proposalId);
                     const applied = !!outcome && !outcome.outcome && (outcome.affectedCount === undefined || outcome.affectedCount > 0);
@@ -590,6 +597,11 @@ export function renderChatProposalCard(changes, msgEl) {
                 row.appendChild(lbl); row.appendChild(el); return row;
             };
 
+            const sourceTexts = () => {
+                const change = editableChanges[ci], messages = SillyTavern.getContext().chat || [];
+                const indices = change.msg_indices || (change.msg_range ? messages.flatMap((_,i) => i >= change.msg_range[0] && i <= change.msg_range[1] ? [i] : []) : [change.msg_index]);
+                return indices.map(i => messages[i]?.mes).filter(v => typeof v === 'string');
+            };
             const rebuildEditPanel = () => {
                 editPanel.innerHTML = '';
                 const change = editableChanges[ci];
@@ -610,6 +622,12 @@ export function renderChatProposalCard(changes, msgEl) {
                     idxInp.placeholder = 'e.g. 12, 17, 19';
                     idxInp.addEventListener('input', () => {
                         change.msg_indices = idxInp.value.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+                        if (['bulk_replace', 'regex'].includes(change.action)) {
+                            const updated = captureChatChangePreview(change, SillyTavern.getContext().chat || []);
+                            if (updated?.previewSnapshot) change.previewSnapshot = updated.previewSnapshot;
+                            if (updated?.previewTargets) change.previewTargets = updated.previewTargets;
+                            delete change.previewInvalid;
+                        }
                         refreshPreview(); refreshValidation(); updateTargetDesc();
                     });
                     editPanel.appendChild(mkRow('Message Indices (comma-separated)', idxInp));
@@ -618,8 +636,16 @@ export function renderChatProposalCard(changes, msgEl) {
                     rangeRow.style.cssText = 'display:flex;gap:8px;';
                     const sInp = document.createElement('input'); sInp.type='number'; sInp.className='scp-lb-pe-input'; sInp.value=change.msg_range[0];
                     const eInp = document.createElement('input'); eInp.type='number'; eInp.className='scp-lb-pe-input'; eInp.value=change.msg_range[1];
-                    sInp.addEventListener('input', () => { change.msg_range[0] = parseInt(sInp.value)||0; refreshPreview(); refreshValidation(); updateTargetDesc(); });
-                    eInp.addEventListener('input', () => { change.msg_range[1] = parseInt(eInp.value)||0; refreshPreview(); refreshValidation(); updateTargetDesc(); });
+                    const refreshRangePreview = () => {
+                        if (['bulk_replace', 'regex'].includes(change.action)) {
+                            const updated = captureChatChangePreview(change, SillyTavern.getContext().chat || []);
+                            if (updated?.previewSnapshot) change.previewSnapshot = updated.previewSnapshot;
+                            if (updated?.previewTargets) change.previewTargets = updated.previewTargets;
+                            delete change.previewInvalid;
+                        }
+                    };
+                    sInp.addEventListener('input', () => { change.msg_range[0] = parseInt(sInp.value)||0; refreshRangePreview(); refreshPreview(); refreshValidation(); updateTargetDesc(); });
+                    eInp.addEventListener('input', () => { change.msg_range[1] = parseInt(eInp.value)||0; refreshRangePreview(); refreshPreview(); refreshValidation(); updateTargetDesc(); });
                     rangeRow.append(sInp, eInp);
                     editPanel.appendChild(mkRow('Msg Range (Start - End)', rangeRow));
                 } else if (change.msg_index !== undefined || change.msg_id !== undefined) {
@@ -673,6 +699,7 @@ export function renderChatProposalCard(changes, msgEl) {
                         replaceTa.className = 'scp-lb-pe-textarea'; replaceTa.rows = 3; replaceTa.value = patch.replace || '';
                         replaceTa.addEventListener('input', () => { change.patches[pi].replace = replaceTa.value; refreshPreview(); refreshValidation(); });
                         editPanel.appendChild(mkRow('Anchor', searchTa));
+                        anchorHelp(editPanel, searchTa, () => sourceTexts().join('\n'));
                         editPanel.appendChild(mkRow('Replace', replaceTa));
                     });
                     const addPatchBtn = document.createElement('button');
@@ -689,6 +716,7 @@ export function renderChatProposalCard(changes, msgEl) {
                         replaceTa.className = 'scp-lb-pe-textarea'; replaceTa.rows = 1; replaceTa.value = rp.replace || '';
                         replaceTa.addEventListener('input', () => { change.replacements[ri].replace = replaceTa.value; refreshPreview(); refreshValidation(); });
                         editPanel.appendChild(mkRow(`Replace pair ${ri+1} — Anchor`, searchTa));
+                        anchorHelp(editPanel, searchTa, () => sourceTexts().join('\n'));
                         editPanel.appendChild(mkRow('Replace', replaceTa));
                     });
                 } else if (change.action === 'regex') {
@@ -874,11 +902,13 @@ export function renderChatProposalCard(changes, msgEl) {
     const rejectAllBtn = document.createElement('button');
     rejectAllBtn.className = 'scp-lb-proposal-reject'; rejectAllBtn.textContent = 'Reject All';
 
+    const selection = selectionFor(itemEls, i => itemStates[i] === 'pending', applyAllBtn, () => updateFooterBtns());
     const updateFooterBtns = () => {
+        selection.sync();
         const p = getPending();
         applyAllBtn.style.display = p > 0 ? '' : 'none';
         rejectAllBtn.style.display = p > 0 ? '' : 'none';
-        const pending = editableChanges.filter((_, i) => itemStates[i] === 'pending');
+        const pending = editableChanges.filter((_, i) => selection.includes(i) && itemStates[i] === 'pending');
         const actionable = pending.length > 0 && pending.every(change => !isProposalSourceIdentityBlocked(journalSession, change) && !change.previewInvalid && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.applyPending && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence);
         applyAllBtn.disabled = !actionable || applyAllBtn.textContent.includes('Applying');
         rejectAllBtn.disabled = !actionable;
@@ -893,7 +923,7 @@ export function renderChatProposalCard(changes, msgEl) {
                 return;
             }
             const pendingIndices = [];
-            editableChanges.forEach((change, i) => { if (itemStates[i] === 'pending') pendingIndices.push(i); });
+            editableChanges.forEach((change, i) => { if (selection.includes(i) && itemStates[i] === 'pending') pendingIndices.push(i); });
             const pending = pendingIndices.map(i => {
                 const change = structuredClone(editableChanges[i]);
                 if (editableChanges[i].previewTargets) change.previewTargets = editableChanges[i].previewTargets.slice();
@@ -928,8 +958,11 @@ export function renderChatProposalCard(changes, msgEl) {
                     if (!currentCard()) { const error = new Error('The proposal source changed while its Apply intent was being saved.'); error.code = 'CHAT_PROPOSAL_SOURCE_CHANGED'; throw error; }
                 }
                 if (!currentCard()) { const error = new Error('The proposal source changed while its Apply intent was being saved.'); error.code = 'CHAT_PROPOSAL_SOURCE_CHANGED'; throw error; }
-                hostApplyStarted = true;
-                const saved = await module.applyChatChanges(pending, card.dataset.for, { deferReport: true, journaled: true });
+                const saved = await module.applyChatChanges(pending, card.dataset.for, {
+                    deferReport: true,
+                    journaled: true,
+                    onHostWriteStart: () => { hostApplyStarted = true; },
+                });
                 const accepted = [];
                 for (let submittedIndex = 0; submittedIndex < pending.length; submittedIndex++) {
                     const i = pendingIndices[submittedIndex];
@@ -999,6 +1032,7 @@ export function renderChatProposalCard(changes, msgEl) {
             } finally {
                 if (!hostApplyStarted) for (const change of prepared) await prepareChangeProposalEvent(journalSession, change.proposalId, { applyPending: undefined, operationOwner: change });
                 for (const change of pending) releaseChangeProposalOperation(journalSession, change.proposalId, change);
+                applyAllBtn.textContent = 'Apply All';
                 refreshJournalItems();
             }
         });

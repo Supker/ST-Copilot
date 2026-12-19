@@ -140,7 +140,7 @@
 </div>
 
 <div id="scp-changelog-modal" class="scp-modal-overlay" style="display:none">
-    <div class="scp-modal scp-changelog-modal-box" role="dialog" aria-modal="true" aria-label="What's New in ST-Copilot 3.0.0">
+    <div class="scp-modal scp-changelog-modal-box" role="dialog" aria-modal="true" aria-label="What's New in ST-Copilot 3.1.0">
         <div class="scp-modal-header">
             <span style="display:flex;align-items:center;gap:8px">${I.starFill}<span style="color:var(--scp-text);font-size:13px;font-weight:600">What's New in ST-Copilot</span></span>
             <button class="scp-hbtn scp-hbtn-close" id="scp-changelog-close">${I.x}</button>
@@ -174,12 +174,28 @@
 <div id="scp-journal-modal" class="scp-modal-overlay" style="display:none">
     <section class="scp-modal scp-manager-window scp-journal-modal" role="dialog" aria-modal="true" aria-labelledby="scp-journal-title">
         <div class="scp-modal-header"><span id="scp-journal-title"><i class="fa-solid fa-clock-rotate-left"></i> Change Journal</span>
+            <button hidden type="button" class="scp-action-btn" id="scp-retry-failed" title="Reopen visible failed edits for review">Retry failed</button>
+            <button type="button" class="scp-action-btn scp-journal-settings-toggle" id="scp-journal-settings-toggle" aria-controls="scp-journal-prefs" aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i><span>Settings</span></button>
             <button type="button" class="scp-hbtn scp-hbtn-close" id="scp-journal-close" aria-label="Close Change Journal">${I.x}</button></div>
         <div class="scp-manager-filters">
             <input id="scp-journal-search" type="search" class="scp-sp-input" aria-label="Search journal" placeholder="Search changes…" />
             <select id="scp-journal-state" class="scp-sp-select" aria-label="Filter by status"><option value="all">All statuses</option><option value="pending">Pending review</option><option value="applied">Applied</option><option value="requested">Save requested</option><option value="rejected">Rejected</option><option value="undone">Undone</option><option value="failed">Failed</option></select>
             <select id="scp-journal-source" class="scp-sp-select" aria-label="Filter by source"><option value="all">All sources</option><option value="prompt">Prompts</option><option value="lorebook">Lorebook</option><option value="character">Characters</option><option value="chat-edit">Chat edits</option></select>
         </div>
+        <details id="scp-journal-prefs" class="scp-journal-prefs">
+            <summary><i class="fa-solid fa-sliders"></i> Undo settings <span id="scp-journal-usage"></span></summary>
+            <div class="scp-retention-grid">
+                <label>Keep snapshots<select class="scp-sp-select" id="scp-journal-days">
+                    <option value="0">No time limit</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
+                </select></label>
+                <label>Space per session<select class="scp-sp-select" id="scp-journal-size">
+                    <option value="0">No size limit</option><option value="1">1 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="25">25 MB</option>
+                </select></label>
+                <label class="scp-undo-toggle"><input type="checkbox" id="scp-journal-undo"> Save Undo for new edits</label>
+                <button type="button" class="scp-action-btn" id="scp-journal-save">Save settings</button>
+            </div>
+            <p id="scp-journal-policy" role="status">Limits apply to completed snapshots across sessions on save. Older snapshots lose Diff and Undo. Pending edits stay intact.</p>
+        </details>
         <div class="scp-modal-body"><div class="scp-journal-list" id="scp-journal-list"></div></div>
         <div id="scp-journal-status" class="scp-manager-status" role="status"></div>
     </section>

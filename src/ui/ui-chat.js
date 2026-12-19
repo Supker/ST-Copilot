@@ -1,3 +1,4 @@
+import { journalSettings } from './ui-journal-settings.js';
 import { icon } from './ui-icons.js';
 import { openTextDiffModal } from '../utils/util-diff.js';
 import { branchFromMessage } from '../features/feature-session-organizer.js';
@@ -15,14 +16,14 @@ import { getCharInfo } from '../utils/util-st.js';
 import { applyRegexIfEnabled } from '../integrations/integ-regex.js';
 
 import { parseLBChangesFromText, stripLBChangesBlock } from '../features/feature-lorebook-engine.js';
-import { renderProposalCard, appendLBHistoryEl, undoLorebookProposal, inspectLorebookProposal, readLorebookJournalValue } from '../features/feature-lorebook-ui.js';
+import { reconstructLBChangesBlock, renderProposalCard, appendLBHistoryEl, undoLorebookProposal, inspectLorebookProposal, readLorebookJournalValue } from '../features/feature-lorebook-ui.js';
 import { parseCharChangesFromText, stripCharChangesBlock, parseCharCreationFromText, stripCharCreationBlock } from '../features/feature-character-engine.js';
-import { renderCharProposalCard, renderCharCreationCard, undoCharacterProposal, inspectCharacterProposal, readCharacterJournalValue } from '../features/feature-character-ui.js';
+import { reconstructCharChangesBlock, renderCharProposalCard, renderCharCreationCard, undoCharacterProposal, inspectCharacterProposal, readCharacterJournalValue } from '../features/feature-character-ui.js';
 import { applySearchReplaceToField } from '../utils/util-text.js';
-import { parseChatChangesFromText, stripChatChangesBlock, readChatJournalValue, previewChatUndo, inspectChatProposal, undoChatProposal } from '../features/feature-chatedit-engine.js';
+import { reconstructChatChangesBlock, parseChatChangesFromText, stripChatChangesBlock, readChatJournalValue, previewChatUndo, inspectChatProposal, undoChatProposal } from '../features/feature-chatedit-engine.js';
 import { renderChatProposalCard } from '../features/feature-chatedit-ui.js';
 import { processMemoryUpdates, stripMemoryBlock, renderProposedMemoryChanges, parseMemoryBlockFromText } from '../features/feature-memory.js';
-import { parseToolCallsFromText, getEnabledTools, isReadmeDerived } from '../features/feature-tools-engine.js';
+import { parseToolCallsFromText, parseDSMLToolCalls, DSML_BLOCK_RE, getEnabledTools, isReadmeDerived } from '../features/feature-tools-engine.js';
 import { postProcessToolCalls } from '../features/feature-tools-ui.js';
 import { recordStat, SM } from '../features/feature-stats.js';
 import { _processAttachmentsBeforeSend, _mergeContent, _renderAttachmentPreviews, _openImageLightbox, _openTextLightbox } from '../features/feature-attachments.js';
@@ -382,6 +383,7 @@ export function postProcessHTMLBlocks(el, inertHTML = false) {
 
 let _streamJob = null;
 let _streamRafId = null;
+let _streamTimerId = null;
 let _streamOwner = null;
 const _raf = fn => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
 const _caf = id => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id));
@@ -402,13 +404,18 @@ export function scheduleStreamRender(job, owner = null) {
     if (owner && state.generationOwner && state.generationOwner !== owner) return;
     _streamJob = job;
     _streamOwner = owner;
-    if (_streamRafId !== null) return;
+    if (_streamRafId !== null || _streamTimerId !== null) return;
+    if (getSettings()?.performanceMode) {
+        _streamTimerId = setTimeout(() => { _streamTimerId = null; _runStreamJob(); }, 120);
+        return;
+    }
     _streamRafId = _raf(() => { _streamRafId = null; _runStreamJob(); });
 }
 
 /** Runs the queued job right now (if any). */
 export function flushStreamRender() {
     if (_streamRafId !== null) { _caf(_streamRafId); _streamRafId = null; }
+    if (_streamTimerId !== null) { clearTimeout(_streamTimerId); _streamTimerId = null; }
     _runStreamJob();
 }
 
@@ -418,6 +425,7 @@ export function cancelStreamRender(owner = null) {
     _streamJob = null;
     _streamOwner = null;
     if (_streamRafId !== null) { _caf(_streamRafId); _streamRafId = null; }
+    if (_streamTimerId !== null) { clearTimeout(_streamTimerId); _streamTimerId = null; }
 }
 
 // ─── Live reasoning block ────────────────────────────────────────────────────
@@ -471,6 +479,7 @@ export function getDisplayContent(rawText, settings) {
 }
 
 function _hasSubstantiveReplacement(result, settings) {
+    if (result?.interrupted && (result.text?.trim() || result.reasoning?.trim())) return true;
     if(settings.requireMemoryApproval&&parseMemoryBlockFromText(result?.text||'')?.length)return true;
     let visible = stripMemoryBlock(result?.text || '');
     const lb = parseLBChangesFromText(visible), char = parseCharChangesFromText(visible);
@@ -507,6 +516,14 @@ export function extractToolCallPlaceholders(text, startIndex = 0) {
         return phs;
     });
 
+    result = result.replace(new RegExp(DSML_BLOCK_RE.source, 'gi'), (match) => {
+        const blockTcs = parseDSMLToolCalls(match);
+        if (!blockTcs.length) return match;
+        let phs = '';
+        for (let i = 0; i < blockTcs.length; i++) phs += `\x00TC_${tcIndex++}\x00`;
+        return phs;
+    });
+
     return { text: result, nextIndex: tcIndex };
 }
 
@@ -517,8 +534,10 @@ export function _renderMsgBodyContent(msgEl, msg) {
     const inertHTML = isReadmeDerived(msg);
     msgEl.querySelectorAll('.scp-tool-call-item').forEach(c => c.remove());
 
-    const cleanContent = stripMemoryBlock(msg.content);
-    let displayText = msg.role === 'assistant' && !inertHTML && !msg._streamPending ? stripNativePromptBlocks(cleanContent) : cleanContent;
+    // Parse exactly the same source as the cards, before trimming, memory
+    // filtering or placeholder extraction can change Markdown fence boundaries.
+    const showCards = msg.role === 'assistant' && !inertHTML && !msg._branchHistorical;
+    let displayText = stripMemoryBlock(showCards ? stripNativePromptBlocks(msg.content) : msg.content);
     let reasoning = msg.reasoning !== undefined ? (msg.reasoning || null) : null;
 
     let tcIndex = 0;
@@ -1070,7 +1089,7 @@ export async function _runSwipeRegen(session, msgId, wrapEl, { truncateAfterSucc
             reattachMsgEl();
             if (!streamContentEl) return;
             let procReasoning = reasoning || '';
-            let procText = stripMemoryBlock(text);
+            let procText = stripMemoryBlock(readmeContext ? text : stripNativePromptBlocks(text));
             let tcIndex = 0;
             if (procReasoning) {
                 const resR = extractToolCallPlaceholders(procReasoning, tcIndex);
@@ -1108,7 +1127,7 @@ export async function _runSwipeRegen(session, msgId, wrapEl, { truncateAfterSucc
         const tempSession = { ...session, messages: session.messages.slice(0, targetIndex).filter(m => !m._tcTemp) };
         if (!apiMod) throw new Error("API module not loaded");
 
-        const nativeRequest = captureNativePromptRequest(tempSession, getSettings());
+        const nativeRequest = captureNativePromptRequest(tempSession, settings);
         let preparedReadmeContext = false;
         const builtMessages = await apiMod.assembleMessages(tempSession, settings, null, null, { nativeRequest, checkCurrent: apiMod.captureAssemblyCheck(isCurrent), onReadmeContext() { preparedReadmeContext = true; } });
         if (!isCurrent()) return;
@@ -1143,7 +1162,7 @@ export async function _runSwipeRegen(session, msgId, wrapEl, { truncateAfterSucc
         const { text: rawFullText, reasoning: fullReasoning } = result;
         const finalMs = result.reasoningMs ?? lastReasoningMs ?? null;
         const toolCalls = state.activeToolCalls.length ? JSON.parse(JSON.stringify(state.activeToolCalls)) : undefined;
-        if (!readmeContext) processMemoryUpdates(rawFullText || '', msgId);
+        if (!result.interrupted && !readmeContext) processMemoryUpdates(rawFullText || '', msgId);
         const fullText = stripMemoryBlock(rawFullText || '');
 
         ensureMessageSwipes(msgData);
@@ -1250,9 +1269,10 @@ export function scrollToBottom() {
 
 export function saveScrollPosition() {
     const c = document.getElementById('scp-messages');
-    // Сохраняем позицию ТОЛЬКО если окно сейчас открыто и отрендерено
+    // Save scroll position ONLY while the window is visible and laid out.
     if (c && c.offsetHeight > 0) {
         state.savedScrollTop = c.scrollTop;
+        state.savedAtBottom = c.scrollHeight - c.scrollTop - c.clientHeight <= 80;
     }
 }
 
@@ -1260,12 +1280,21 @@ export function restoreScrollPosition() {
     const c = document.getElementById('scp-messages');
     if (!c) return;
 
+    const apply = () => {
+        if ((state.savedAtBottom === false || state.userScrolledUp) && state.savedScrollTop !== undefined) {
+            c.scrollTop = state.savedScrollTop;
+        } else {
+            c.scrollTop = c.scrollHeight;
+        }
+    };
+
     const tryRestore = (attempts = 0) => {
         if (c.offsetHeight > 0) {
-            if (state.userScrolledUp && state.savedScrollTop !== undefined) {
-                c.scrollTop = state.savedScrollTop;
-            } else {
-                c.scrollTop = c.scrollHeight;
+            apply();
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => {
+                    if (c.offsetHeight > 0) apply();
+                });
             }
         } else if (attempts < 5) {
             setTimeout(() => tryRestore(attempts + 1), 50);
@@ -1284,6 +1313,8 @@ export function setupMessagesScrollTracking() {
     const c = document.getElementById('scp-messages');
     if (!c) return;
     c.addEventListener('scroll', () => {
+        // Ignore transient scroll=0 events while hidden or detached.
+        if (c.offsetHeight === 0 || c.clientHeight === 0) return;
         state.userScrolledUp = c.scrollHeight - c.scrollTop - c.clientHeight > 80;
     }, { passive: true });
 }
@@ -1470,7 +1501,7 @@ export function handleEdit(wrapEl, msg) {
         saveOnlyBtn.addEventListener('click', () => {
             const rawText = ta.value.trim();
             if (!rawText) return;
-            const newText = expandMacros(rawText);
+            const newText = msg.role === 'user' && getEffectiveSettings(session).autoExpandMacros ? expandMacros(rawText) : rawText;
             if (!commitEdit(newText)) return;
             recordStat(SM.edit);
             restoreMessageDOM(newText);
@@ -1481,7 +1512,7 @@ export function handleEdit(wrapEl, msg) {
     saveBtn.addEventListener('click', async () => {
         const rawText = ta.value.trim();
         if (!rawText) return;
-        const newText = expandMacros(rawText);
+        const newText = msg.role === 'user' && getEffectiveSettings(session).autoExpandMacros ? expandMacros(rawText) : rawText;
         if (!commitEdit(newText, msg.role === 'user')) return;
         recordStat(SM.edit);
         restoreMessageDOM(newText);
@@ -1542,7 +1573,7 @@ async function _runUserMessageRegen(session, msgId, wrapEl) {
         const replyMetadata = { reasoning: result.reasoning || null, reasoningMs: result.reasoningMs ?? null, toolCalls, readmeContext };
         const answer = addMessage(session, 'assistant', text, replyMetadata);
         if (answer) {
-            if (!readmeContext) processMemoryUpdates(result.text || '', answer.id);
+            if (!result.interrupted && !readmeContext) processMemoryUpdates(result.text || '', answer.id);
             answer.swipes = [{ content: text, ...replyMetadata }];
             answer.swipeIndex = 0;
             bindNativePromptReply(session, answer, nativeRequest);
@@ -1822,6 +1853,59 @@ async function _reconcileJournalTargetOutcomes(session, generation) {
     if (changed && getCurrentSession() === session && generation === _journalGeneration && document.getElementById('scp-journal-modal')?.style.display !== 'none') openChangeJournal();
 }
 
+function canRetryChange(entry, session) {
+    return entry.status === 'failed' && !entry.readOnly && !entry.applyPending && !entry.undoPending && !entry.persistence &&
+        !entry.manualApplyRequested && !isChangeProposalOperationLive(entry) && entry.submittedChange?.action &&
+        ['chat-edit', 'lorebook', 'character'].includes(entry.source) &&
+        (entry.source !== 'character' || entry.submittedChange.field) &&
+        session.changeJournal.filter(e => e.id === entry.id).length === 1 &&
+        !session.messages.some(message => message.retryOf?.includes(entry.id));
+}
+
+function reviewFailedChanges(session, ids) {
+    const groups = new Map(), accepted = [];
+    for (const entry of getChangeJournal(session)) {
+        if (!ids.has(entry.id) || !canRetryChange(entry, session)) continue;
+        const change = structuredClone(entry.submittedChange);
+        change.proposalId = genId('retry');
+        delete change.sourceItemVersion;
+        delete change.sourceBlockVersion;
+        const data = entry.undoData;
+        if (entry.source === 'character') {
+            if (data && inspectCharacterProposal(data) !== 'before') continue;
+            const avatar = data?.avatar || change.sourceAvatarId;
+            if (avatar) change.sourceAvatarId = avatar;
+            if (!avatar && !change.char) continue;
+        }
+        if (entry.source === 'chat-edit' && data?.before?.indices?.length && inspectChatProposal(data) === 'conflict') continue;
+        if (entry.source === 'lorebook' && data?.bookName) change.worldName = data.bookName;
+        const group = groups.get(entry.source) || [];
+        group.push(change);
+        groups.set(entry.source, group);
+        accepted.push(entry.id);
+    }
+    const blocks = [];
+    for (const [source, changes] of groups) {
+        const encode = source === 'character' ? reconstructCharChangesBlock : source === 'chat-edit' ? reconstructChatChangesBlock : reconstructLBChangesBlock;
+        const block = encode(changes);
+        if (source === 'character' && ((block.match(/```/g) || []).length !== 2 || parseCharChangesFromText(block)?.length !== changes.length)) {
+            toastr.warning('The original character edit cannot be reconstructed safely. Request a new edit.', EXT_DISPLAY);
+            return;
+        }
+        blocks.push(block);
+    }
+    if (!blocks.length) {
+        toastr.warning('The original targets changed. Request fresh proposals.', EXT_DISPLAY);
+        return;
+    }
+    const content = 'Retry failed changes · Check the current target before applying.' + '\n\n' + blocks.join('\n\n');
+    const message = addMessage(session, 'assistant', content, { retryOf: accepted, swipes: [{ content }], swipeIndex: 0 });
+    if (!message) return;
+    closeChangeJournal();
+    renderSession(session);
+    if (accepted.length < ids.size) toastr.warning('Skipped changes with unavailable or changed targets.', EXT_DISPLAY);
+}
+
 export function openChangeJournal() {
     const generation = _journalGeneration;
     const modal = document.getElementById('scp-journal-modal');
@@ -1831,6 +1915,17 @@ export function openChangeJournal() {
     if (!modal.dataset.bound) {
         modal.dataset.bound = 'true';
         document.getElementById('scp-journal-close')?.addEventListener('click', close);
+        const prefs = document.getElementById('scp-journal-prefs');
+        const settingsToggle = document.getElementById('scp-journal-settings-toggle');
+        const syncSettingsToggle = () => settingsToggle?.setAttribute('aria-expanded', String(Boolean(prefs?.open)));
+        settingsToggle?.addEventListener('click', () => {
+            if (!prefs) return;
+            prefs.open = !prefs.open;
+            syncSettingsToggle();
+            if (prefs.open) prefs.querySelector('select, input, button')?.focus();
+        });
+        prefs?.addEventListener('toggle', syncSettingsToggle);
+        syncSettingsToggle();
         modal.addEventListener('click', event => { if (event.target === modal) close(); });
         modal.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
         for (const [id, type] of [['scp-journal-search', 'input'], ['scp-journal-source', 'change'], ['scp-journal-state', 'change']]) {
@@ -1849,6 +1944,8 @@ export function openChangeJournal() {
     }
     _journalOwner = { session, token: getSessionActivationToken() };
     const activationToken = _journalOwner.token;
+    const currentJournal = () => getCurrentSession() === session && getSessionActivationToken() === activationToken;
+    journalSettings(session, currentJournal, openChangeJournal);
     if (session && !_journalReconciliation.has(session)) {
         _journalReconciliation.add(session);
         _reconcileJournalTargetOutcomes(session, _journalGeneration).catch(error => console.warn('[ST-Copilot] Journal recovery check failed:', error))
@@ -1887,6 +1984,12 @@ export function openChangeJournal() {
         history: (event.history || []).map(item => item.status),
         });
     });
+    const retry = document.getElementById('scp-retry-failed');
+    if (retry) retry.onclick = () => {
+        if (!currentJournal()) return;
+        const ids = new Set(cards.filter(({ row, card }) => !card.hidden && row.kind === 'change' && canRetryChange(row.event, session)).map(({row}) => row.id));
+        reviewFailedChanges(session, ids);
+    };
     const rows = [...promptRows, ...changeRows].sort((a, b) => b.timestamp - a.timestamp);
     list.replaceChildren();
     const cards = [];
@@ -1947,7 +2050,15 @@ export function openChangeJournal() {
             } catch (error) { diff.title = error.message; toastr.warning(error.message, EXT_DISPLAY); }
             finally { diff.disabled = false; }
         });
+        diff.disabled = !!row.event.snapshotExpired;
         actions.appendChild(diff);
+        if (row.kind === 'change' && canRetryChange(row.event, session)) {
+            const again = document.createElement('button');
+            again.type = 'button'; again.textContent = 'Retry';
+            again.title = 'Reopen this failed edit for review';
+            again.onclick = () => { if (currentJournal()) reviewFailedChanges(session, new Set([row.id])); };
+            actions.appendChild(again);
+        }
         if (row.sourceMessageId) {
             const message = messages.get(row.sourceMessageId);
             if (message) {
@@ -2062,6 +2173,11 @@ export function openChangeJournal() {
             group.summary.textContent = `${group.title} · ${count} of ${group.cards.length} changes`;
             if (q && count) group.element.open = true;
         }
+        if (retry) {
+            const count = cards.filter(({row,card}) => !card.hidden && row.kind === 'change' && canRetryChange(row.event, session)).length;
+            retry.hidden = !count;
+            retry.textContent = 'Retry failed (' + count + ')';
+        }
         if (feedback) feedback.textContent = `${session?.name || 'Current session'} · ${visible} of ${rows.length} changes`;
         if (!visible && rows.length && !noMatches.parentNode) list.appendChild(noMatches);
         else if (visible && noMatches.parentNode) noMatches.remove();
@@ -2103,9 +2219,9 @@ export function updateMsgCount(session) {
                                 attachments: state.pendingAttachments || []
                             });
                         }
-                        const builtMsgs = await apiMod.assembleMessages(tempSess, settings, null);
-                        const fullText = builtMsgs.map(m => m.content).join('\n');
-                        const tokens = await apiMod.estimateTokens(fullText);
+                        const builtMsgs = await apiMod.assembleMessages(tempSess, settings, null, null, { previewState: {} });
+                        const fullText = builtMsgs.map(m => Array.isArray(m.content) ? m.content.filter(p => p?.type === 'text').map(p => p.text || '').join('\n') : (m.content || '')).join('\n');
+                        const tokens = await apiMod.estimateTokens(fullText, { localOnly: true });
                         const node = document.getElementById('scp-token-count');
                         if (node && revision === _tokenCalcRevision && getCurrentSession()?.id === session.id) node.textContent = `~${tokens} tkns`;
                         return;
@@ -2169,6 +2285,7 @@ export function updateDepthSlidersMax() {
     const s = getSettings();
     const sess = getCurrentSession();
     let settingsChanged = false;
+    let sessionChanged = false;
 
     const globalDepth = parseInt(s.contextDepth) || 0;
     if (globalDepth >= state.lastChatLen && maxVal > state.lastChatLen) {
@@ -2180,12 +2297,15 @@ export function updateDepthSlidersMax() {
         const ovDepth = parseInt(sess.overrides.contextDepth) || 0;
         if (ovDepth >= state.lastChatLen && maxVal > state.lastChatLen) {
             sess.overrides.contextDepth = maxVal;
-            settingsChanged = true;
+            sessionChanged = true;
         }
     }
 
     if (settingsChanged) {
         saveSettings();
+    }
+    if (sessionChanged) {
+        saveSessionsToMetadata();
     }
 
     state.lastChatLen = maxVal;

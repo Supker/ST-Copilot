@@ -1,3 +1,5 @@
+import { anchorHelp, selectionFor } from '../ui/ui-proposal-review.js';
+import { populateProposalItemMeta } from '../ui/ui-proposal-template.js';
 import { EXT_DISPLAY, I } from '../constants.js';
 import { getSettings, saveSettings, getCurrentSession, addMessage, saveSessionsToMetadata, genId, releaseChangeProposalOperation, isChangeProposalOperationLive, getProposalSwipeIdentity, getAcknowledgedChangeJournal, getChangeJournal, recordChangeProposalEvent, prepareChangeProposalEvent, transitionChangeProposalEvent, captureChangeTargetGuard, isValidCharacterUndoData, isChangeProposalIdUnique } from '../session.js';
 import { escHtml } from '../utils/util-dom.js';
@@ -128,8 +130,12 @@ export function refreshAltGreetingsPickers() {
 export async function applyCharChanges(changes, char, afterMsgId = null, writeOptions = {}) {
     if (!char) { toastr.error('[CharEdit] No active character.', EXT_DISPLAY); return []; }
     const successLog = [];
+    // Apply name changes last so earlier attribute edits keep using the original card name.
+    const orderedChanges = changes.length > 1 && changes.some(c => c?.field === 'name')
+        ? [...changes.filter(c => c?.field !== 'name'), ...changes.filter(c => c?.field === 'name')]
+        : changes;
 
-    for (const change of changes) {
+    for (const change of orderedChanges) {
         const { field, action } = change;
         if (!field) continue;
         try {
@@ -153,7 +159,7 @@ export async function applyCharChanges(changes, char, afterMsgId = null, writeOp
                         let current = greetings[idx];
                         let allMatched = true;
                         for (const patch of (change.patches || [])) {
-                            const { result, matched, reason } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
+                            const { result, matched, reason } = applySearchReplaceToField(current, patch.search || patch.anchor || '', patch.replace || '');
                             if (!matched) { toastr.warning(`[CharEdit] SEARCH ${reason === 'ambiguous' ? 'is ambiguous (matches several places)' : 'not found'} in greeting #${change.index}.`, EXT_DISPLAY); allMatched = false; break; }
                             current = result;
                         }
@@ -179,7 +185,7 @@ export async function applyCharChanges(changes, char, afterMsgId = null, writeOp
                 let current = String(getCharFieldValue(char, field));
                 let allMatched = true;
                 for (const patch of (change.patches || [])) {
-                    const { result, matched, reason } = applySearchReplaceToField(current, patch.search || '', patch.replace || '');
+                    const { result, matched, reason } = applySearchReplaceToField(current, patch.search || patch.anchor || '', patch.replace || '');
                     if (!matched) { toastr.warning(`[CharEdit] SEARCH ${reason === 'ambiguous' ? 'is ambiguous (matches several places)' : 'not found'} in field "${field}": "${(patch.search || '').slice(0, 60)}…"`, EXT_DISPLAY, { timeOut: 8000 }); allMatched = false; break; }
                     current = result;
                 }
@@ -188,7 +194,7 @@ export async function applyCharChanges(changes, char, afterMsgId = null, writeOp
                 successLog.push(change);
             }
         } catch (e) {
-            if (e?.code === 'JOURNAL_HOST_UNAVAILABLE') throw e;
+            if (['JOURNAL_HOST_UNAVAILABLE', 'CHARACTER_SAVE_REJECTED'].includes(e?.code)) throw e;
             console.error(`[ST-Copilot-Debug] Failed on char field "${field}":`, e);
             toastr.error(`[CharEdit] Failed on "${field}": ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
         }
@@ -827,14 +833,18 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
         hdr.className = 'scp-lb-proposal-item-header';
 
         const meta = document.createElement('div');
-        meta.style.cssText = 'display:flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0';
+        meta.className = 'scp-lb-proposal-item-meta';
         const patchCount = c.patches?.length > 1 ? ` (${c.patches.length})` : '';
-        const actionLabel = c.action === 'append' ? '+ Append'
-            : c.action === 'overwrite' ? '↺ Overwrite'
-            : c.action === 'prepend' ? '⬆ Prepend'
-            : c.action === 'append_text' ? '⬇ Append'
-            : `✎ Replace${patchCount}`;
-        meta.innerHTML = `<span class="scp-lb-proposal-action">${escHtml(actionLabel)}</span><span class="scp-lb-proposal-name">${escHtml(getFieldLabel(c.field))}${c.index?` #${c.index}`:''}</span>`;
+        const actionMeta = c.action === 'append' ? { label: 'Add', icon: 'plus' }
+            : c.action === 'overwrite' ? { label: 'Overwrite', icon: 'reset' }
+            : c.action === 'prepend' ? { label: 'Prepend', icon: 'arrowUp' }
+            : c.action === 'append_text' ? { label: 'Append', icon: 'arrowDown' }
+            : { label: `Replace${patchCount}`, icon: 'edit' };
+        populateProposalItemMeta(meta, {
+            title: `${getFieldLabel(c.field)}${c.index ? ` #${c.index}` : ''}`,
+            action: actionMeta.label,
+            actionIcon: actionMeta.icon,
+        });
 
         const btns = document.createElement('div');
         btns.className = 'scp-lb-proposal-item-btns';
@@ -892,13 +902,13 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
                 const change = structuredClone(editableChanges[ci]);
                 const savedChanges = await applyCharacterProposalWithIntent(journalSession, change, char, msgId, sourceCurrent);
                 if (!savedChanges.includes(change)) {
-                    const journalFailed = await transitionChangeProposalEvent(journalSession, change.proposalId, 'failed', { reason: 'The character save failed or its target could not be resolved.' });
+                    const journalFailed = getAcknowledgedChangeJournal(journalSession).some(e => e.id === change.proposalId && e.status === 'failed');
                     if (journalFailed) { itemStates[ci] = 'failed'; _syncAllCardsToMessage(msgId, journalSession, msgEl, preserveUnroutableSource); }
                     toastr.error('[CharEdit] Change was not saved; the journal records failure only after its save is confirmed.', EXT_DISPLAY);
                     applyBtn.disabled = false; applyBtn.textContent = '\u2713';
                     return;
                 }
-                if (!await transitionChangeProposalEvent(journalSession, change.proposalId, 'applied')) {
+                if (!getAcknowledgedChangeJournal(journalSession).some(e => e.id === change.proposalId && e.status === 'applied')) {
                     toastr.warning('[CharEdit] Character saved, but the journal status could not be confirmed. It remains pending in the journal.', EXT_DISPLAY);
                     applyBtn.disabled = false; applyBtn.textContent = '\u2713';
                     return;
@@ -991,6 +1001,9 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
             row.appendChild(lbl); row.appendChild(el); return row;
         };
 
+        const sourceText = () => c.field === 'alternate_greetings'
+            ? char.data?.alternate_greetings?.[(editableChanges[ci].index || 1) - 1] || ''
+            : String(getCharFieldValue(char, c.field) ?? '');
         const rebuildEditPanel = () => {
             editPanel.innerHTML = '';
             const change = editableChanges[ci];
@@ -1022,7 +1035,8 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
                     const replaceTa = document.createElement('textarea');
                     replaceTa.className = 'scp-lb-pe-textarea'; replaceTa.rows = 3; replaceTa.value = patch.replace || '';
                     replaceTa.addEventListener('input', () => { change.patches[pi].replace = replaceTa.value; refreshPreview(); });
-                    editPanel.appendChild(mkRow('Replace', replaceTa));
+                    anchorHelp(editPanel, searchTa, sourceText);
+                        editPanel.appendChild(mkRow('Replace', replaceTa));
 
                     if (pi < change.patches.length - 1) {
                         const sep = document.createElement('div');
@@ -1066,11 +1080,13 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
     const rejectAllBtn = document.createElement('button');
     rejectAllBtn.className = 'scp-lb-proposal-reject'; rejectAllBtn.textContent = 'Reject All';
 
+    const selection = selectionFor(itemEls, i => itemStates[i] === 'pending', applyAllBtn, () => updateFooter());
     function updateFooter() {
+        selection.sync();
         const p = getPending();
         applyAllBtn.style.display = p > 0 ? '' : 'none';
         rejectAllBtn.style.display = p > 0 ? '' : 'none';
-        const actionable = editableChanges.some((change, i) => !isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.applyPending && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence);
+        const actionable = editableChanges.some((change, i) => selection.includes(i) && !isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.applyPending && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence);
         applyAllBtn.disabled = !actionable || applyAllBtn.textContent.includes('Applying');
         rejectAllBtn.disabled = !actionable;
     }
@@ -1083,7 +1099,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
             return;
         }
         const pendingIndices = [];
-        editableChanges.forEach((change, i) => { if (!isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence) pendingIndices.push(i); });
+        editableChanges.forEach((change, i) => { if (selection.includes(i) && !isProposalSourceIdentityBlocked(journalSession, change) && itemStates[i] === 'pending' && !isChangeProposalOperationLive(getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)) && !getChangeJournal(journalSession).find(entry => entry.id === change.proposalId)?.persistence) pendingIndices.push(i); });
         const sourceVersion = JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]);
         const sourceCurrent = () => currentCard() && JSON.stringify([sourceMessage.content, sourceMessage.swipes?.[sourceSwipeIndex]?.content]) === sourceVersion;
         const pending = pendingIndices.map(i => structuredClone(editableChanges[i]));
@@ -1106,8 +1122,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
                 const change = pending[pendingIndices.indexOf(index)];
                 const applied = savedChanges.includes(change);
                 const status = applied ? 'applied' : 'failed';
-                const confirmed = await transitionChangeProposalEvent(journalSession, change.proposalId, status,
-                    applied ? {} : { reason: 'The character save failed or its target could not be resolved.' });
+                const confirmed = getAcknowledgedChangeJournal(journalSession).some(e => e.id === change.proposalId && e.status === status);
                 if (!confirmed) {
                     toastr.warning('[CharEdit] A character outcome could not be confirmed in the session journal.', EXT_DISPLAY);
                     continue;
@@ -1135,6 +1150,7 @@ function _buildCharProposalCardForCharacter(changes, msgEl, char, reservedPropos
             toastr.error(`Failed: ${e.message}`, EXT_DISPLAY);
             applyAllBtn.disabled = false; applyAllBtn.textContent = 'Apply All';
         } finally {
+            applyAllBtn.textContent = 'Apply All';
             refreshJournalItems();
         }
     });

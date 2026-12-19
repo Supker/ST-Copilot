@@ -2,7 +2,7 @@
 ![Banner](Assets/Github/Banner.png)
 
 [![SillyTavern Extension](https://img.shields.io/badge/SillyTavern-Extension-blue.svg)](https://docs.sillytavern.app/)
-[![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-ISC%20%2F%20AGPL--3.0-green.svg)](package.json)
 
 Let's be honest: keeping track of roleplay lore, remembering NPC motivations, and fighting writer's block gets tiring fast.
 
@@ -160,6 +160,15 @@ First launch includes an optional short tour (replayable anytime via **Settings 
 ---
 
 ## Changelog History
+
+### V3.1.0
+
+*   **Cleaner change cards:** All edit proposals (Character, Lorebook, Chat, Prompt, and Memory) share a simpler, easier-to-read layout with checkboxes for applying selected changes, better suggestions when matching text isn't exact, and proper hiding of raw edit blocks.
+*   **Better Change Journal:** Added the **Settings** button right inside Change Journal, limits for how many Undo copies are kept, retry for failed edits, automatic cleanup of entries from deleted messages (entries from other swipes stay and are labeled with their message and swipe number), and much more storage room so large chats stop running out of space.
+*   **Lorebook Manager upgrades:** Opens right away without getting stuck on "Loading…", shows both main and **additional character-specific lorebooks** in group chats, lets you attach new books to a chosen character, lets you filter entries to specific characters or tags, and turns entry pinning into a simple header icon.
+*   **Smarter tools:** Copilot can now read full lorebook entries and chat messages (including several at once in a single step), finds matching text in the middle of long messages, searches secondary keys and outlets, and handles group chat characters better.
+*   **Better model support:** Pick thinking effort per profile, keep partial replies if a connection times out, use your active OpenRouter provider settings, and get clearer messages when a model returns an empty reply.
+*   **Easier settings & smoother speed:** Added one switch to turn all Character Fields on or off, an **Apply default** button right inside default prompt previews, and a much stronger **Low Performance Mode**. Also fixed chat scrolling back to the top when hiding the window and moved the message pin button to the left with other extensions.
 
 ### V3.0.0
 

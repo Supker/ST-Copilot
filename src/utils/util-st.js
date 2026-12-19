@@ -1,6 +1,13 @@
 import { expandMacros } from '../session.js';
 import { promptHash } from './util-text.js';
 
+// Single source of truth for message visibility across prompt assembly, tools,
+// and lorebook scanning. ST's /hide marks is_system; sc_ghosted stays hidden.
+export function isMsgHidden(m, includeHidden = false) {
+    if (!m) return false;
+    return (!includeHidden && (!!m.is_system || !!m.is_hidden || !!(m.extra && m.extra.is_hidden))) || !!(m.extra?.sc_ghosted);
+}
+
 export function isHiddenCopilotPrompt(prompt) {
     return ['Main Prompt', 'Post-History Instructions'].includes(prompt?.name) ||
         (prompt?.system_prompt === true && ['main', 'jailbreak'].includes(prompt.identifier));

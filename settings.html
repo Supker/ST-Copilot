@@ -22,7 +22,7 @@
                         <input id="scp-wobble-window" type="checkbox" />
                         <span>Wobbly window drag (jelly physics)</span>
                     </label>
-                    <label class="checkbox_label" style="margin-top:6px" title="Disables heavy visual effects like blur, advanced shadows, and 3D animations to save CPU on low-end devices.">
+                    <label class="checkbox_label" style="margin-top:6px" title="Disables all blur/backdrop filters, CSS animations & transitions, heavy shadows, video backgrounds, and throttles streaming redraws & DOM scanning for low-end devices.">
                         <input id="scp-perf-mode" type="checkbox" />
                         <span>Low Performance Mode (Save CPU)</span>
                     </label>
@@ -154,6 +154,17 @@
                             <label style="font-size:11px; color:#888; display:block; margin-top:6px; margin-bottom:4px">Model Name</label>
                             <input id="scp-custom-model" type="text" class="text_pole" placeholder="e.g. llama3" />
                         </div>
+                        <label style="margin-top:10px; font-size:11px; display:block" for="scp-thinking-effort">Thinking effort</label>
+                        <select class="text_pole" id="scp-thinking-effort">
+                          <option value="inherit">Use connection setting</option>
+                          <option value="none">Off</option>
+                          <option value="minimal">Minimal</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                          <option value="xhigh">Extra high</option>
+                        </select>
+                        <small>Available levels depend on the model. Off requests no reasoning.</small>
                         <label style="margin-top:10px; font-size:11px; color:#888; display:block; margin-bottom:4px">Max Response Tokens</label>
                         <input id="scp-max-tokens" type="number" class="text_pole" placeholder="2048" min="64" max="32768" />
                         <div style="margin-top:10px">
@@ -179,22 +190,27 @@
                             <label class="checkbox_label"><input id="scp-auto-expand-macros" type="checkbox" /><span>Auto-expand macros in user input</span></label>
                             <label class="checkbox_label"><input id="scp-include-hidden-msgs" type="checkbox" /><span>Include hidden messages in context</span></label>
                             <label class="checkbox_label"><input id="scp-include-alt-swipes" type="checkbox" /><span>Include alternate swipes of the last message</span></label>
+                            <label class="checkbox_label"><input id="scp-hide-roleplay-pins" type="checkbox" /><span>Hide Pin to Context buttons on SillyTavern messages</span></label>
+                            <label class="checkbox_label"><input id="scp-strip-creator-notes-html" type="checkbox" /><span>Strip HTML from Creator's Notes before sending to context</span></label>
                         </div>
                         <div style="margin-top:14px; border-top:1px solid rgba(255,255,255,.06); padding-top:12px; display:flex; flex-direction:column; gap:4px">
                             <b style="font-size:12px; margin-bottom:2px">Character fields sent to AI context:</b>
                             <label style="font-size:11px; color:#888; display:block; margin-bottom:4px">Controls what card data the AI receives, and populates <code style="font-size:10px;background:rgba(0,0,0,.3);padding:1px 4px;border-radius:3px">&#123;&#123;char_edit_fields&#125;&#125;</code> macro.</label>
-                            <label class="checkbox_label"><input id="scp-ce-tags" type="checkbox" /><span>Tags</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-description" type="checkbox" /><span>Description</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-personality" type="checkbox" /><span>Personality</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-scenario" type="checkbox" /><span>Scenario</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-first-mes" type="checkbox" /><span>First Message</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-mes-example" type="checkbox" /><span>Example Dialogue</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-authors-note" type="checkbox" /><span>Author's Note</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-creator-notes" type="checkbox" /><span>Creator's Notes</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-system-prompt" type="checkbox" /><span>Main Prompt Override</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-post-history" type="checkbox" /><span>Post-History Instructions</span></label>
-                            <label class="checkbox_label"><input id="scp-ce-alt-greetings" type="checkbox" /><span>Alternate Greetings <span style="font-size:10px;opacity:.6">(off by default)</span></span></label>
-                            <div id="scp-ce-alt-greetings-picker" style="display:none;margin-top:4px"></div>
+                            <label class="checkbox_label scp-ce-master-toggle"><input id="scp-include-char-card" type="checkbox" /><span>Enable character fields in AI context</span></label>
+                            <div class="scp-ce-fields-list" id="scp-ce-fields-list">
+                                <label class="checkbox_label"><input id="scp-ce-tags" type="checkbox" /><span>Tags</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-description" type="checkbox" /><span>Description</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-personality" type="checkbox" /><span>Personality</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-scenario" type="checkbox" /><span>Scenario</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-first-mes" type="checkbox" /><span>First Message</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-mes-example" type="checkbox" /><span>Example Dialogue</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-authors-note" type="checkbox" /><span>Author's Note</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-creator-notes" type="checkbox" /><span>Creator's Notes</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-system-prompt" type="checkbox" /><span>Main Prompt Override</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-post-history" type="checkbox" /><span>Post-History Instructions</span></label>
+                                <label class="checkbox_label"><input id="scp-ce-alt-greetings" type="checkbox" /><span>Alternate Greetings <span style="font-size:10px;opacity:.6">(off by default)</span></span></label>
+                                <div id="scp-ce-alt-greetings-picker" style="display:none;margin-top:4px"></div>
+                            </div>
                         </div>
                         <label style="margin-top:10px; font-size:11px; color:#888; display:block; margin-bottom:4px">Session History Depth Limit</label>
                         <input id="scp-history-limit" type="number" class="text_pole" placeholder="50" min="1" max="500" />

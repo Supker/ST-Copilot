@@ -1,16 +1,73 @@
 import { DEFAULT_TOOLS_PROMPT, TOOL_CALL_FORMAT_BLOCK, TOOL_DEFINITIONS } from '../constants.js';
-import { getSettings, expandReadOnlyPromptMacros } from '../session.js';
+import { getSettings, getEffectiveSettings, expandReadOnlyPromptMacros } from '../session.js';
 import { _ensureWrapped } from '../utils/util-text.js';
-import { getCharInfo, getTagsForCharacter } from '../utils/util-st.js';
-import { fetchWorldInfoBook, getDisplayName, getActiveLorebookNames, wiEntriesToArray, resolveCanonicalLorebookName } from './feature-lorebook-engine.js';
+import { getCharInfo, getTagsForCharacter, isMsgHidden, getAuthorsNote, getUserPersona } from '../utils/util-st.js';
+import { stripCreatorNotesMarkup } from './feature-character-engine.js';
+import { fetchWorldInfoBook, getDisplayName, getActiveLorebookNames, wiEntriesToArray, resolveCanonicalLorebookName, isBookVisibleToTools, isEntryVisibleToTools } from './feature-lorebook-engine.js';
 import { LOREBOOK_SETTINGS } from './feature-lorebook-settings.js';
 import { collectLinkedMarkdownDocuments, selectDocumentationSections } from './feature-documentation-structure.js';
 import { getInstalledExtensions, resolveInstalledExtension, readInstalledDocumentation, inspectExtensionSettings } from './feature-extension-inspector.js';
 
 const lorebookToolSettings=entry=>Object.fromEntries(LOREBOOK_SETTINGS.map(key=>[key,key==='trigger'?entry.constant?'constant':entry.vectorized?'vectorized':'selective':key==='generationTriggers'?entry.triggers||[]:entry[key]??null]));
 
+function _buildMatchSnippet(text, parsedQueries, maxChars) {
+    if (text.length <= maxChars) return { text, truncated: false };
+    let matchIdx = -1;
+    const lowerText = text.toLowerCase();
+    for (const pq of parsedQueries) {
+        if (pq.type === 'regex' && pq.re) {
+            const re = new RegExp(pq.re.source, pq.re.flags.replace(/g/g, ''));
+            const hit = re.exec(text);
+            if (hit && (matchIdx === -1 || hit.index < matchIdx)) matchIdx = hit.index;
+        } else if (pq.lq) {
+            const idx = lowerText.indexOf(pq.lq);
+            if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) matchIdx = idx;
+            else if (idx === -1) {
+                const tok = pq.lq.split(/\s+/).filter(Boolean)[0];
+                if (tok) {
+                    const tidx = lowerText.indexOf(tok);
+                    if (tidx !== -1 && (matchIdx === -1 || tidx < matchIdx)) matchIdx = tidx;
+                }
+            }
+        }
+    }
+    if (matchIdx <= 0) return { text: text.slice(0, maxChars) + '…', truncated: true };
+    let start = Math.max(0, matchIdx - Math.floor(maxChars * 0.35));
+    if (start + maxChars > text.length) start = Math.max(0, text.length - maxChars);
+    const end = Math.min(text.length, start + maxChars);
+    return {
+        text: (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : ''),
+        truncated: true,
+    };
+}
+
+function _readCharFields(charCtx, charInfoFull, requestedFields) {
+    const result = { name: charInfoFull?.name || charCtx?.name || 'Unknown' };
+    for (const f of requestedFields) {
+        if (f === 'tags') {
+            result.tags = getTagsForCharacter(charCtx);
+        } else if (f === 'alternate_greetings') {
+            result.alternate_greetings = (charCtx?.data?.alternate_greetings || []).map((text, i) => ({ id: i + 1, text }));
+        } else if (f === 'authors_note') {
+            result.authors_note = getAuthorsNote() || '';
+        } else if (f === 'user_persona') {
+            result.user_persona = getUserPersona({ expand: false }) || '';
+        } else {
+            // Raw STORED text (macros unexpanded) so the model can copy anchors verbatim.
+            const stored = f === 'creator_notes'
+                ? (charCtx?.data?.creator_notes ?? charCtx?.creator_notes ?? charCtx?.creatorcomment)
+                : (charCtx?.data?.[f] ?? charCtx?.[f]);
+            const value = typeof stored === 'string' ? stored : (charInfoFull?.[f] || charCtx?.data?.[f] || '');
+            result[f] = f === 'creator_notes' && getSettings().stripCreatorNotesHtml
+                ? stripCreatorNotesMarkup(value)
+                : value;
+        }
+    }
+    return result;
+}
+
 export function getEnabledTools() {
-    const s = getSettings();
+    const s = getEffectiveSettings();
     if (!s.toolsEnabled) return [];
     return TOOL_DEFINITIONS.filter(t => s[t.settingKey] !== false);
 }
@@ -520,6 +577,7 @@ export async function executeTool(toolName, toolInput, options) {
     switch (toolName) {
         case 'search_chat': {
             const msgs = ctx.chat || [];
+            const incHidden = !!getEffectiveSettings().includeHiddenMessages;
             let rawQueries = Array.isArray(toolInput.queries) ? toolInput.queries : (Array.isArray(toolInput.query) ? toolInput.query : [toolInput.query || '']);
             const parsedQueries = rawQueries.map(q => {
                 const s = String(q);
@@ -530,17 +588,22 @@ export async function executeTool(toolName, toolInput, options) {
                 return { type: 'text', lq: s.toLowerCase() };
             });
             const role = toolInput.role || 'all';
-            const fromIdx = toolInput.from_index ?? 0;
-            const toIdx = toolInput.to_index ?? msgs.length - 1;
-            const maxResults = Math.min(toolInput.max_results ?? 10, 50);
+            const fromIdx = Math.max(0, toolInput.from_index ?? 0);
+            const toIdx = Math.min(msgs.length - 1, toolInput.to_index ?? msgs.length - 1);
+            const maxResults = Math.max(1, Math.min(Number(toolInput.max_results) || 10, 50));
             const includeContent = toolInput.include_content !== false;
+            const snippetChars = Math.max(100, Math.min(Number(toolInput.snippet_chars) || 500, 2000));
 
             const results = [];
-            for (let i = Math.max(0, fromIdx); i <= Math.min(msgs.length - 1, toIdx); i++) {
+            let totalMatches = 0;
+            let anySnippetTruncated = false;
+            for (let i = fromIdx; i <= toIdx; i++) {
                 const m = msgs[i];
+                if (isMsgHidden(m, incHidden)) continue;
                 if (role === 'user' && !m.is_user) continue;
                 if (role === 'assistant' && m.is_user) continue;
                 const text = m.mes || '';
+                const lowerText = text.toLowerCase();
 
                 let matched = false;
                 for (const pq of parsedQueries) {
@@ -548,23 +611,109 @@ export async function executeTool(toolName, toolInput, options) {
                         pq.re.lastIndex = 0;
                         if (pq.re.test(text)) { matched = true; break; }
                     } else {
-                        if (text.toLowerCase().includes(pq.lq)) { matched = true; break; }
+                        if (lowerText.includes(pq.lq)) { matched = true; break; }
                         const tokens = pq.lq.split(/\s+/).filter(Boolean);
-                        if (tokens.length > 1 && tokens.every(t => text.toLowerCase().includes(t))) { matched = true; break; }
+                        if (tokens.length > 1 && tokens.every(t => lowerText.includes(t))) { matched = true; break; }
                     }
                 }
 
                 if (matched) {
-                    const entry = { index: i, role: m.is_user ? 'user' : 'assistant', name: m.name || (m.is_user ? (ctx.name1 || 'User') : (ctx.name2 || 'Character')) };
-                    if (includeContent) entry.content = text.length > 500 ? text.slice(0, 500) + '...[truncated]' : text;
-                    results.push(entry);
-                    if (results.length >= maxResults) break;
+                    totalMatches++;
+                    if (results.length < maxResults) {
+                        const entry = { index: i, role: m.is_user ? 'user' : 'assistant', name: m.name || (m.is_user ? (ctx.name1 || 'User') : (ctx.name2 || 'Character')) };
+                        if (includeContent) {
+                            const snip = _buildMatchSnippet(text, parsedQueries, snippetChars);
+                            entry.content = snip.text;
+                            if (snip.truncated) {
+                                entry.content_truncated = true;
+                                anySnippetTruncated = true;
+                            }
+                        }
+                        results.push(entry);
+                    }
                 }
             }
-            return { found: results.length, results, note: `Use 'index' values in chat-changes proposals. Total messages searched: ${Math.min(msgs.length - 1, toIdx) - Math.max(0, fromIdx) + 1}` };
+            const payload = {
+                found: results.length,
+                total_matches: totalMatches,
+                results,
+                note: `Use 'index' values in get_chat_messages or chat-changes proposals. Total messages searched: ${Math.max(0, toIdx - fromIdx + 1)}`,
+            };
+            if (totalMatches > results.length) payload.truncated = true;
+            if (anySnippetTruncated) payload.hint = 'Some snippets were truncated. Use get_chat_messages with indices to read full untruncated messages.';
+            return payload;
+        }
+        case 'get_chat_messages': {
+            const msgs = ctx.chat || [];
+            const incHidden = !!getEffectiveSettings().includeHiddenMessages;
+            const wanted = new Set();
+            if (Number.isInteger(toolInput.index)) wanted.add(toolInput.index);
+            if (Array.isArray(toolInput.indices)) {
+                for (const raw of toolInput.indices) {
+                    const n = Number(raw);
+                    if (Number.isInteger(n)) wanted.add(n);
+                }
+            }
+            const hasRange = toolInput.from_index !== undefined || toolInput.to_index !== undefined;
+            if (hasRange) {
+                const start = Number.isInteger(Number(toolInput.from_index)) ? Number(toolInput.from_index) : 0;
+                const end = Number.isInteger(Number(toolInput.to_index)) ? Number(toolInput.to_index) : Math.max(0, msgs.length - 1);
+                for (let i = Math.min(start, end); i <= Math.max(start, end); i++) wanted.add(i);
+            }
+            if (!wanted.size) return { error: 'Provide indices[] and/or from_index..to_index.' };
+
+            const ordered = [...wanted].sort((a, b) => a - b);
+            const maxChars = Math.max(200, Math.min(Number(toolInput.max_chars_per_message) || 4000, 16000));
+            const includeSwipes = !!toolInput.include_swipes;
+            const MAX_MESSAGES = 20;
+            const MAX_TOTAL_BYTES = 60000;
+            const messages = [];
+            const notFound = [];
+            let omitted = 0;
+            let usedBytes = 0;
+
+            for (const idx of ordered) {
+                const m = idx >= 0 && idx < msgs.length ? msgs[idx] : null;
+                if (!m || isMsgHidden(m, incHidden)) {
+                    notFound.push(idx);
+                    continue;
+                }
+                if (messages.length >= MAX_MESSAGES || usedBytes >= MAX_TOTAL_BYTES) {
+                    omitted++;
+                    continue;
+                }
+                const raw = m.mes || '';
+                const isTrunc = raw.length > maxChars;
+                const item = {
+                    index: idx,
+                    role: m.is_user ? 'user' : 'assistant',
+                    name: m.name || (m.is_user ? (ctx.name1 || 'User') : (ctx.name2 || 'Character')),
+                    content: isTrunc ? raw.slice(0, maxChars) + '…' : raw,
+                    ...(isTrunc ? { content_truncated: true, full_length: raw.length } : {}),
+                };
+                if (includeSwipes) {
+                    item.swipe_count = Array.isArray(m.swipes) ? m.swipes.length : 1;
+                    item.swipe_id = m.swipe_id ?? 0;
+                }
+                const itemBytes = JSON.stringify(item).length;
+                if (messages.length > 0 && usedBytes + itemBytes > MAX_TOTAL_BYTES) {
+                    omitted++;
+                    continue;
+                }
+                usedBytes += itemBytes;
+                messages.push(item);
+            }
+            return {
+                messages,
+                ...(notFound.length ? { not_found: notFound } : {}),
+                ...(omitted > 0 ? { truncated: true, omitted } : {}),
+                total_chat_messages: msgs.length,
+                note: 'Use "index" values in chat-changes proposals.',
+            };
         }
         case 'search_lorebook_entry': {
             const activeBooks = getActiveLorebookNames();
+            const lbSettings = (() => { try { return getEffectiveSettings(); } catch { return {}; } })();
             let rawQueries = Array.isArray(toolInput.queries) ? toolInput.queries : (Array.isArray(toolInput.query) ? toolInput.query : [toolInput.query || '']);
             const parsedQueries = rawQueries.map(q => {
                 const s = String(q);
@@ -581,8 +730,11 @@ export async function executeTool(toolName, toolInput, options) {
             const searchIn = toolInput.search_in || 'all';
             const onlyConstant = !!toolInput.only_constant;
             const onlyOutlet = !!toolInput.only_outlet;
+            const maxResults = Math.max(1, Math.min(Number(toolInput.max_results) || 20, 50));
             const results = [];
+            let totalMatches = 0;
             for (const bookName of activeBooks) {
+                if (!isBookVisibleToTools(bookName, lbSettings)) continue;
                 if (targetBook) {
                     const display = getDisplayName(bookName);
                     const matchesBook = bookName === resolvedTargetBook
@@ -593,14 +745,19 @@ export async function executeTool(toolName, toolInput, options) {
                 const data = await fetchWorldInfoBook(bookName).catch(() => null);
                 if (!data) continue;
                 for (const entry of wiEntriesToArray(data)) {
-                    const outletField = (entry.outlet || entry.outlet_name || entry.outletName || entry.automation_id || entry.automationId || '').trim();
+                    if (!isEntryVisibleToTools(bookName, entry, lbSettings)) continue;
+                    const outletField = (entry.outletName || entry.outlet || entry.outlet_name || entry.automation_id || entry.automationId || '').trim();
                     const isOutletPos = String(entry.position) === '7' || String(entry.position).toLowerCase() === 'outlet';
                     const isEntryOutlet = isOutletPos;
                     if (onlyConstant && !entry.constant) continue;
                     if (onlyOutlet && !isEntryOutlet) continue;
 
                     const name = (entry.comment || '');
-                    const keys = (entry.key || []).join(' ');
+                    const keys = [
+                        ...(Array.isArray(entry.key) ? entry.key : []),
+                        ...(Array.isArray(entry.keysecondary) ? entry.keysecondary : []),
+                        outletField,
+                    ].filter(Boolean).join(' ');
                     const text = (entry.content || '');
 
                     let matched = false;
@@ -634,28 +791,163 @@ export async function executeTool(toolName, toolInput, options) {
                         if (matched) break;
                     }
 
-                    if (matched) results.push({
-                        book: getDisplayName(bookName),
-                        uid: entry.uid,
-                        name: entry.comment || `Entry #${entry.uid}`,
-                        keys: entry.key || [],
-                        content_preview: (entry.content || '').slice(0, 200) + ((entry.content || '').length > 200 ? '...' : ''),
-                        is_constant: !!entry.constant,
-                        is_outlet: isEntryOutlet,
-                        outlet_name: outletField || null,
-                        disabled: !!entry.disable,
-                        settings: lorebookToolSettings(entry),
-                    });
-                    if (results.length >= 20) break;
+                    if (matched) {
+                        totalMatches++;
+                        if (results.length < maxResults) {
+                            results.push({
+                                book: getDisplayName(bookName),
+                                uid: entry.uid,
+                                name: entry.comment || `Entry #${entry.uid}`,
+                                keys: entry.key || [],
+                                keysecondary: entry.keysecondary || [],
+                                content_preview: (entry.content || '').slice(0, 200) + ((entry.content || '').length > 200 ? '...' : ''),
+                                is_constant: !!entry.constant,
+                                is_outlet: isEntryOutlet,
+                                outlet_name: outletField || null,
+                                disabled: !!entry.disable,
+                                ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+                                settings: lorebookToolSettings(entry),
+                            });
+                        }
+                    }
                 }
-                if (results.length >= 20) break;
             }
-            const searchPayload = { found: results.length, results };
+            const searchPayload = { found: results.length, total_matches: totalMatches, results };
+            if (totalMatches > results.length) searchPayload.truncated = true;
             if (results.length === 0) searchPayload.active_books = activeBooks.map(name => getDisplayName(name));
+            else searchPayload.hint = 'Use get_lorebook_entry with book_name and uid (or entries[] batch) to read full untruncated entry content.';
             return searchPayload;
         }
+        case 'get_lorebook_entry': {
+            const lbSettings = (() => { try { return getEffectiveSettings(); } catch { return {}; } })();
+            const activeBooks = getActiveLorebookNames().filter(n => isBookVisibleToTools(n, lbSettings));
+            const defaultBook = toolInput.book_name || '';
+            const includeSettings = toolInput.include_settings !== false;
+            const maxChars = Math.max(200, Math.min(Number(toolInput.max_chars_per_entry) || 8000, 20000));
+
+            const requests = [];
+            if (Array.isArray(toolInput.entries)) {
+                for (const item of toolInput.entries) {
+                    if (!item || typeof item !== 'object') continue;
+                    requests.push({ book_name: item.book_name || defaultBook, uid: item.uid, name: item.name });
+                }
+            }
+            if (Array.isArray(toolInput.uids)) {
+                for (const uid of toolInput.uids) requests.push({ book_name: defaultBook, uid });
+            } else if (toolInput.uid !== undefined && toolInput.uid !== null && toolInput.uid !== '') {
+                requests.push({ book_name: defaultBook, uid: toolInput.uid });
+            }
+            if (Array.isArray(toolInput.names)) {
+                for (const name of toolInput.names) requests.push({ book_name: defaultBook, name });
+            } else if (typeof toolInput.name === 'string' && toolInput.name.trim()) {
+                requests.push({ book_name: defaultBook, name: toolInput.name });
+            }
+            if (!requests.length) return { error: 'Provide entries[], uid/uids, or name/names to read.' };
+
+            const bookDataCache = new Map();
+            const loadBook = async (bookName) => {
+                if (!bookDataCache.has(bookName)) {
+                    bookDataCache.set(bookName, await fetchWorldInfoBook(bookName).catch(() => null));
+                }
+                return bookDataCache.get(bookName);
+            };
+            const resolveBooksForRequest = (wantedBook) => {
+                if (!wantedBook) return activeBooks;
+                const resolved = resolveCanonicalLorebookName(wantedBook, { activeBooks });
+                const norm = String(wantedBook).trim().replace(/\.json$/i, '').toLowerCase();
+                return activeBooks.filter(n =>
+                    n === wantedBook || n === resolved || getDisplayName(n) === wantedBook
+                    || n.toLowerCase().includes(norm) || getDisplayName(n).toLowerCase().includes(norm)
+                );
+            };
+
+            const MAX_ITEMS = 15;
+            const MAX_TOTAL_BYTES = 60000;
+            const seenKeys = new Set();
+            const entriesOut = [];
+            const notFound = [];
+            let omitted = 0;
+            let usedBytes = 0;
+
+            for (const req of requests) {
+                const candidateBooks = resolveBooksForRequest(req.book_name);
+                let matched = null;
+                const hasUid = req.uid !== undefined && req.uid !== null && req.uid !== '';
+                const wantedName = typeof req.name === 'string' ? req.name.trim().toLowerCase() : '';
+                let substringFallback = null;
+
+                for (const bookName of candidateBooks) {
+                    const data = await loadBook(bookName);
+                    if (!data) continue;
+                    for (const e of wiEntriesToArray(data)) {
+                        if (!isEntryVisibleToTools(bookName, e, lbSettings)) continue;
+                        if (hasUid && String(e.uid) === String(req.uid)) {
+                            matched = { bookName, entry: e };
+                            break;
+                        }
+                        if (!hasUid && wantedName) {
+                            const commentLower = String(e.comment || '').trim().toLowerCase();
+                            if (commentLower === wantedName) {
+                                matched = { bookName, entry: e };
+                                break;
+                            }
+                            if (!substringFallback && commentLower.includes(wantedName)) {
+                                substringFallback = { bookName, entry: e };
+                            }
+                        }
+                    }
+                    if (matched) break;
+                }
+                if (!matched) matched = substringFallback;
+                if (!matched) {
+                    notFound.push({ ...(req.book_name ? { book_name: req.book_name } : {}), ...(hasUid ? { uid: req.uid } : {}), ...(req.name ? { name: req.name } : {}) });
+                    continue;
+                }
+                const dedupKey = `${matched.bookName}\0${matched.entry.uid}`;
+                if (seenKeys.has(dedupKey)) continue;
+                seenKeys.add(dedupKey);
+
+                if (entriesOut.length >= MAX_ITEMS || usedBytes >= MAX_TOTAL_BYTES) {
+                    omitted++;
+                    continue;
+                }
+                const e = matched.entry;
+                const rawContent = e.content || '';
+                const isTrunc = rawContent.length > maxChars;
+                const outletField = (e.outletName || e.outlet || e.outlet_name || e.automation_id || e.automationId || '').trim();
+                const isOutletPos = String(e.position) === '7' || String(e.position).toLowerCase() === 'outlet';
+                const item = {
+                    book: getDisplayName(matched.bookName),
+                    uid: e.uid,
+                    name: e.comment || `Entry #${e.uid}`,
+                    keys: e.key || [],
+                    keysecondary: e.keysecondary || [],
+                    content: isTrunc ? rawContent.slice(0, maxChars) + '…' : rawContent,
+                    ...(isTrunc ? { content_truncated: true, full_length: rawContent.length } : {}),
+                    is_constant: !!e.constant,
+                    is_outlet: isOutletPos,
+                    outlet_name: outletField || null,
+                    disabled: !!e.disable,
+                    ...(e.characterFilter ? { characterFilter: e.characterFilter } : {}),
+                    ...(includeSettings ? { settings: lorebookToolSettings(e) } : {}),
+                };
+                const itemBytes = JSON.stringify(item).length;
+                if (entriesOut.length > 0 && usedBytes + itemBytes > MAX_TOTAL_BYTES) {
+                    omitted++;
+                    continue;
+                }
+                usedBytes += itemBytes;
+                entriesOut.push(item);
+            }
+            return {
+                entries: entriesOut,
+                ...(notFound.length ? { not_found: notFound } : {}),
+                ...(omitted > 0 ? { truncated: true, omitted } : {}),
+            };
+        }
         case 'get_lorebooks': {
-            const activeBooks = getActiveLorebookNames();
+            const lbSettings = (() => { try { return getEffectiveSettings(); } catch { return {}; } })();
+            const activeBooks = getActiveLorebookNames().filter(n => isBookVisibleToTools(n, lbSettings));
             const includeEntries = !!toolInput.include_entries;
             const specificBook = toolInput.book_name;
             if (!includeEntries) {
@@ -682,82 +974,154 @@ export async function executeTool(toolName, toolInput, options) {
                     available_books: activeBooks.map(name => getDisplayName(name)),
                 };
             }
+            const MAX_ENTRIES = 150;
+            const MAX_BYTES = 60000;
+            const offset = Math.max(0, Math.floor(Number(toolInput.offset) || 0));
             const result = {};
+            let totalEntries = 0, omittedEntries = 0, skippedEntries = 0, usedBytes = 0;
             for (const name of booksToProcess) {
                 const data = await fetchWorldInfoBook(name).catch(() => null);
                 if (!data) { result[getDisplayName(name)] = []; continue; }
-                result[getDisplayName(name)] = wiEntriesToArray(data).map(e => {
-                    const outletField = (e.outlet || e.outlet_name || e.outletName || e.automation_id || e.automationId || '').trim();
+                const list = [];
+                const visible = wiEntriesToArray(data).filter(e => isEntryVisibleToTools(name, e, lbSettings));
+                for (const e of visible) {
+                    if (skippedEntries < offset) { skippedEntries++; continue; }
+                    if (totalEntries >= MAX_ENTRIES || usedBytes >= MAX_BYTES) { omittedEntries++; continue; }
+                    const outletField = (e.outletName || e.outlet || e.outlet_name || e.automation_id || e.automationId || '').trim();
                     const isOutletPos = String(e.position) === '7' || String(e.position).toLowerCase() === 'outlet';
-                    return {
+                    const item = {
                         name: e.comment || `#${e.uid}`,
                         uid: e.uid,
                         is_constant: !!e.constant,
                         is_outlet: isOutletPos,
-                        outlet_name: outletField || null,
-                        disabled: !!e.disable,
-                        settings: lorebookToolSettings(e),
+                        ...(outletField ? { outlet_name: outletField } : {}),
+                        ...(e.disable ? { disabled: true } : {}),
+                        ...(Array.isArray(e.key) && e.key.length ? { keys: e.key.slice(0, 8) } : {}),
+                        order: e.order ?? 100,
                     };
-                });
+                    const itemBytes = JSON.stringify(item).length;
+                    if (totalEntries > 0 && usedBytes + itemBytes > MAX_BYTES) { omittedEntries++; continue; }
+                    usedBytes += itemBytes;
+                    totalEntries++;
+                    list.push(item);
+                }
+                result[getDisplayName(name)] = list;
             }
-            return { lorebooks: result };
+            const payload = { lorebooks: result };
+            if (offset > 0) payload.offset = offset;
+            if (omittedEntries > 0) {
+                payload.truncated = true;
+                payload.omitted_entries = omittedEntries;
+                payload.next_offset = offset + totalEntries;
+                payload.hint = 'Use offset, book_name, search_lorebook_entry, or get_lorebook_entry to inspect entries without exceeding context limits.';
+            }
+            return payload;
         }
         case 'ask_user': {
             return { __ask_user: true, question: toolInput.question, context: toolInput.context };
         }
         case 'get_char_info': {
-            const charInfoFull = getCharInfo();
-            if (!charInfoFull) return { error: 'No active character.' };
-            const charCtx = ctx.characters?.[ctx.characterId];
-            const requestedFields = toolInput.fields || ['description', 'personality', 'scenario'];
-            const result = { name: charInfoFull.name };
-            for (const f of requestedFields) {
-                if (f === 'tags') result.tags = getTagsForCharacter(charCtx);
-                else if (f === 'alternate_greetings') result.alternate_greetings = (charCtx?.data?.alternate_greetings || []).map((text, i) => ({ id: i + 1, text }));
-                else {
-                    // Raw STORED text (macros unexpanded) so the model can copy anchors verbatim.
-                    const stored = f === 'creator_notes'
-                        ? (charCtx?.data?.creator_notes ?? charCtx?.creator_notes ?? charCtx?.creatorcomment)
-                        : (charCtx?.data?.[f] ?? charCtx?.[f]);
-                    result[f] = typeof stored === 'string' ? stored : (charInfoFull[f] || charCtx?.data?.[f] || '');
+            const requestedFields = Array.isArray(toolInput.fields) && toolInput.fields.length
+                ? toolInput.fields
+                : ['description', 'personality', 'scenario'];
+            let charCtx = ctx.characters?.[ctx.characterId];
+            if (!charCtx && ctx.groupId && Array.isArray(ctx.groups)) {
+                const group = ctx.groups.find(g => String(g.id) === String(ctx.groupId));
+                const members = (group?.members || []).map(av => (ctx.characters || []).find(c => c?.avatar === av)).filter(Boolean);
+                const findMember = (q) => {
+                    const wanted = String(q || '').trim().toLowerCase();
+                    return members.find(c => (c.name || '').toLowerCase() === wanted || (c.avatar || '').toLowerCase() === wanted);
+                };
+                if (Array.isArray(toolInput.chars) && toolInput.chars.length) {
+                    const found = [];
+                    const notFound = [];
+                    for (const q of toolInput.chars.slice(0, 10)) {
+                        const member = findMember(q);
+                        if (!member) { notFound.push(q); continue; }
+                        found.push(_readCharFields(member, { name: member.name || 'Unknown', ...(member.data || {}) }, requestedFields));
+                    }
+                    return {
+                        group_chat: true,
+                        characters: found,
+                        ...(notFound.length ? { not_found: notFound, group_members: members.map(c => c.name) } : {}),
+                    };
+                }
+                const wanted = String(toolInput.char || toolInput.name || '').trim();
+                if (wanted) {
+                    charCtx = findMember(wanted);
+                    if (!charCtx) return { error: `Group member "${wanted}" not found.`, group_members: members.map(c => c.name) };
+                } else if (members.length) {
+                    return {
+                        group_chat: true,
+                        group_members: members.map(c => ({ name: c.name, avatar: c.avatar, description_preview: (c.data?.description || c.description || '').slice(0, 200) })),
+                        hint: 'Pass "char" for one member or "chars" array for multiple members to read full card fields.',
+                    };
                 }
             }
-            return result;
+            const charInfoFull = charCtx ? (ctx.characters?.[ctx.characterId] === charCtx ? getCharInfo() : { name: charCtx.name || 'Unknown', ...(charCtx.data || {}) }) : getCharInfo();
+            if (!charInfoFull) return { error: 'No active character.' };
+            charCtx ||= ctx.characters?.[ctx.characterId];
+            return _readCharFields(charCtx, charInfoFull, requestedFields);
         }
         case 'get_chat_stats': {
-            const msgs = ctx.chat || [];
-            const userMsgs = msgs.filter(m => m.is_user);
-            const asMsgs = msgs.filter(m => !m.is_user);
-            const totalChars = msgs.reduce((s, m) => s + (m.mes || '').length, 0);
-            return {
-                total_messages: msgs.length,
+            const incHidden = !!getEffectiveSettings().includeHiddenMessages;
+            const allMsgs = ctx.chat || [];
+            const visible = allMsgs.map((m, i) => ({ m, i })).filter(({ m }) => !isMsgHidden(m, incHidden));
+            const userMsgs = visible.filter(({ m }) => m.is_user);
+            const asMsgs = visible.filter(({ m }) => !m.is_user);
+            const totalChars = visible.reduce((s, { m }) => s + (m.mes || '').length, 0);
+            const stats = {
+                total_messages: visible.length,
+                total_raw_messages: allMsgs.length,
+                hidden_messages: allMsgs.length - visible.length,
                 user_messages: userMsgs.length,
                 assistant_messages: asMsgs.length,
                 approx_tokens: Math.ceil(totalChars / 3.5),
-                first_message_index: 0,
-                last_message_index: msgs.length - 1,
+                first_message_index: visible.length ? visible[0].i : 0,
+                last_message_index: visible.length ? visible[visible.length - 1].i : 0,
                 char_name: ctx.name2 || 'Character',
                 user_name: ctx.name1 || 'User',
             };
+            if (ctx.groupId && Array.isArray(ctx.groups)) {
+                const group = ctx.groups.find(g => String(g.id) === String(ctx.groupId));
+                if (group?.members?.length) {
+                    stats.group_members = group.members
+                        .map(av => (ctx.characters || []).find(c => c?.avatar === av)?.name || av)
+                        .filter(Boolean);
+                }
+            }
+            return stats;
         }
         case 'get_recent_messages': {
+            const incHidden = !!getEffectiveSettings().includeHiddenMessages;
             const msgs = ctx.chat || [];
-            const count = Math.min(toolInput.count ?? 10, 50);
+            const count = Math.max(1, Math.min(Number(toolInput.count) || 10, 50));
             const fromEnd = toolInput.from_end !== false;
             const role = toolInput.role || 'all';
-            let filtered = msgs.map((m, i) => ({ ...m, _idx: i }));
+            const maxChars = Math.max(100, Math.min(Number(toolInput.max_chars) || 600, 4000));
+            let filtered = msgs.map((m, i) => ({ ...m, _idx: i })).filter(m => !isMsgHidden(m, incHidden));
             if (role === 'user') filtered = filtered.filter(m => m.is_user);
             if (role === 'assistant') filtered = filtered.filter(m => !m.is_user);
             if (fromEnd) filtered = filtered.slice(-count);
             else filtered = filtered.slice(0, count);
-            return {
-                messages: filtered.map(m => ({
+            let anyTruncated = false;
+            const messages = filtered.map(m => {
+                const raw = m.mes || '';
+                const isTrunc = raw.length > maxChars;
+                if (isTrunc) anyTruncated = true;
+                return {
                     index: m._idx,
                     role: m.is_user ? 'user' : 'assistant',
                     name: m.name || (m.is_user ? (ctx.name1 || 'User') : (ctx.name2 || 'Character')),
-                    content: (m.mes || '').length > 600 ? m.mes.slice(0, 600) + '...[truncated]' : (m.mes || ''),
-                })),
-                note: 'Use "index" values in chat-changes proposals for precise targeting.',
+                    content: isTrunc ? raw.slice(0, maxChars) + '…' : raw,
+                    ...(isTrunc ? { content_truncated: true, full_length: raw.length } : {}),
+                };
+            });
+            return {
+                messages,
+                note: anyTruncated
+                    ? 'Some messages were truncated. Use get_chat_messages with indices to read full content.'
+                    : 'Use "index" values in chat-changes proposals for precise targeting.',
             };
         }
         default: return { error: `Unknown tool: ${toolName}` };
@@ -820,8 +1184,148 @@ export function parseToolCallsFromText(text) {
     return results;
 }
 
+// ─── Lenient parsing for non-standard model tool-call formats ────────────────
+// Supports:
+//  - DeepSeek DSML (both fullwidth `<｜DSML｜calls>` / `<｜DSML｜function_calls>`
+//    and spaced ASCII `< | | DSML | | calls>`) — Issue #24
+//  - Gemini `tool_code` Python calls (`print(default_api.tool_name(k=v))`)
+//  - Hermes/Qwen `<tool_call>` / `<function_call>` / `<tool_use>` XML tags
+//  - JSON blocks with `arguments` / `parameters` / `function`
+// Only known tool names from TOOL_DEFINITIONS are accepted.
+
+export const DSML_BLOCK_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*(?:function_)?calls\s*>([\s\S]*?)<\/\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*(?:function_)?calls\s*>/gi;
+const DSML_INVOKE_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*invoke\s+name\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*invoke\s*>/gi;
+const DSML_PARAM_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*parameter\s+name\s*=\s*"([^"]+)"(?:\s+string\s*=\s*"(true|false)")?\s*>([\s\S]*?)<\/\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*parameter\s*>/gi;
+
+const KNOWN_TOOL_NAMES = () => new Set(TOOL_DEFINITIONS.map(t => t.name));
+
+export function parseDSMLToolCalls(text) {
+    if (typeof text !== 'string' || !text.includes('DSML')) return [];
+    const known = KNOWN_TOOL_NAMES();
+    const results = [];
+    const blockRe = new RegExp(DSML_BLOCK_RE.source, 'gi');
+    let bm;
+    while ((bm = blockRe.exec(text)) !== null) {
+        const invokeRe = new RegExp(DSML_INVOKE_RE.source, 'gi');
+        let im;
+        while ((im = invokeRe.exec(bm[1])) !== null) {
+            const name = im[1].trim();
+            if (!known.has(name)) continue;
+            const input = {};
+            const paramRe = new RegExp(DSML_PARAM_RE.source, 'gi');
+            let pm;
+            while ((pm = paramRe.exec(im[2])) !== null) {
+                const key = pm[1].trim();
+                const isStr = pm[2] === 'true';
+                const rawVal = pm[3].trim();
+                if (isStr) {
+                    input[key] = rawVal;
+                } else {
+                    try { input[key] = JSON.parse(rawVal); }
+                    catch (_) { input[key] = rawVal; }
+                }
+            }
+            results.push({ name, input });
+        }
+    }
+    return results;
+}
+
+function _normalizeToolCallObj(obj, known) {
+    if (!obj || typeof obj !== 'object') return null;
+    const fn = obj.function && typeof obj.function === 'object' ? obj.function : obj;
+    const name = fn.name || obj.tool || obj.tool_name;
+    if (!name || !known.has(name)) return null;
+    let input = fn.input ?? fn.arguments ?? fn.parameters ?? fn.args ?? obj.input ?? {};
+    if (typeof input === 'string') { try { input = JSON.parse(input); } catch (_) { input = {}; } }
+    return { name, input: input && typeof input === 'object' ? input : {} };
+}
+
+function _pyValue(raw) {
+    const v = raw.trim()
+        .replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null')
+        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_, x) => JSON.stringify(x));
+    return JSON.parse(v);
+}
+
+function _splitTopLevel(str) {
+    const parts = [];
+    let depth = 0, quote = null, cur = '';
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (quote) { cur += ch; if (ch === '\\') { cur += str[++i] ?? ''; } else if (ch === quote) quote = null; continue; }
+        if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+        if ('([{'.includes(ch)) depth++;
+        if (')]}'.includes(ch)) depth--;
+        if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+    }
+    if (cur.trim()) parts.push(cur);
+    return parts;
+}
+
+function _parsePythonCall(src, known) {
+    let name = null, argStart = -1;
+    for (const m of src.matchAll(/(\w+)\s*\(/g)) {
+        if (known.has(m[1])) { name = m[1]; argStart = m.index + m[0].length; break; }
+    }
+    if (!name) return null;
+    let depth = 1, i = argStart, quote = null;
+    for (; i < src.length && depth > 0; i++) {
+        const ch = src[i];
+        if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = null; continue; }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+    }
+    const args = src.slice(argStart, depth === 0 ? i - 1 : i);
+    const input = {};
+    for (const part of _splitTopLevel(args)) {
+        const kv = part.match(/^\s*(\w+)\s*=\s*([\s\S]+)$/);
+        if (!kv) continue;
+        try { input[kv[1]] = _pyValue(kv[2]); }
+        catch (_) { input[kv[1]] = kv[2].trim().replace(/^['"]|['"]$/g, ''); }
+    }
+    return { name, input };
+}
+
+function _parseCallBody(body, known) {
+    const raw = body.trim();
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        return (Array.isArray(parsed) ? parsed : [parsed]).map(x => _normalizeToolCallObj(x, known)).filter(Boolean);
+    } catch (_) {}
+    const py = _parsePythonCall(raw, known);
+    return py ? [py] : [];
+}
+
+export function parseToolCallsLenient(text) {
+    if (typeof text !== 'string' || !text) return [];
+    const strict = parseToolCallsFromText(text).filter(c => c.name !== 'parsing...');
+    if (strict.length) return strict;
+    const dsml = parseDSMLToolCalls(text);
+    if (dsml.length) return dsml;
+    const known = KNOWN_TOOL_NAMES();
+    const calls = [];
+    const fence = /```(?:tool_code|tool_use|tool_calls?|function_call|tool|python|json)[^\n]*\n([\s\S]*?)```/gi;
+    for (const m of text.matchAll(fence)) calls.push(..._parseCallBody(m[1], known));
+    const tags = /<(tool_call|function_call|tool_use)>([\s\S]*?)<\/\1>/gi;
+    for (const m of text.matchAll(tags)) calls.push(..._parseCallBody(m[2], known));
+    return calls;
+}
+
+export function mentionsToolCall(text) {
+    if (typeof text !== 'string' || !text) return false;
+    if (/```tool|<tool_call>|<function_call>|DSML/i.test(text)) return true;
+    return [...KNOWN_TOOL_NAMES()].some(n => text.includes(n));
+}
+
 export function stripToolCallsFromText(text) {
-    return text.replace(/```tool_call[\s\S]*?```/gi, '').trim();
+    return String(text || '')
+        .replace(/```tool_call[\s\S]*?```/gi, '')
+        .replace(new RegExp(DSML_BLOCK_RE.source, 'gi'), '')
+        .trim();
 }
 
 export function buildToolCallsSystemBlock({ settings = null, previewState = null } = {}) {

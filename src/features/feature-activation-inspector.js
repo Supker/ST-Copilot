@@ -90,7 +90,8 @@ export async function evaluateLorebooks(
     let regexModule = null,
         chatsModule = null,
         reasoningModule = null,
-        hostModule = null;
+        hostModule = null,
+        characterFiltersModule = null;
     if (ST_WorldInfo?.worldInfoCache) {
         try {
             const regexPath = '/scripts/extensions/regex/engine.js',
@@ -103,6 +104,10 @@ export async function evaluateLorebooks(
                 import(reasoningPath),
                 import(hostPath),
             ]);
+        } catch (_) {}
+        try {
+            const charFiltersPath = '/scripts/world-info/character-filters.js';
+            characterFiltersModule = await import(charFiltersPath);
         } catch (_) {}
     }
     const char = ctx.characters?.[ctx.characterId],
@@ -226,7 +231,24 @@ export async function evaluateLorebooks(
               .map((m) => m.content)
               .join('\n')
         : '';
-    const extraPrompts = structuredClone(ctx.extensionPrompts || {});
+    const extraPrompts = {};
+    for (const [name, prompt] of Object.entries(ctx.extensionPrompts || {})) {
+        if (!prompt || typeof prompt !== 'object') continue;
+        if (!preview && testText === undefined && typeof prompt.filter === 'function') {
+            try {
+                if (!prompt.filter()) continue;
+            } catch (_) {
+                continue;
+            }
+        }
+        extraPrompts[name] = {
+            value: prompt.value || '',
+            scan: Boolean(prompt.scan),
+            position: prompt.position,
+            depth: prompt.depth,
+            role: prompt.role,
+        };
+    }
     if (copilot && testText === undefined) extraPrompts.copilot = { value: copilot, scan: true };
     let tokenize = async (text) => Math.ceil(text.length / 3.5);
     if (typeof ctx.getTokenCountAsync === 'function') tokenize = ctx.getTokenCountAsync;
@@ -264,6 +286,8 @@ export async function evaluateLorebooks(
             characterFilename: char?.avatar?.replace(/\.[^.]+$/, ''),
             tagMap: ctx.tagMap,
             extensionPrompts: testText === undefined ? extraPrompts : {},
+            characterFilters: characterFiltersModule,
+            persona: getUserPersona({ expand: false }),
         },
         metadata: clonedMetadata,
         globalScanData: capturedScanData,

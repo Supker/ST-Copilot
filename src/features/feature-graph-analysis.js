@@ -5,7 +5,7 @@ const tokens = value => Math.ceil((typeof value === 'string' ? value : JSON.stri
 const stopped = () => Object.assign(new Error('Graph analysis stopped.'), { name: 'AbortError' });
 const assertCurrent = check => { if (check && !check()) throw stopped(); };
 const bounded = (value, fallback, min, max) => Math.max(min, Math.min(max, Math.trunc(Number(value) || fallback)));
-const connectionKey = settings => Object.fromEntries(['connectionSource', 'connectionProfileId', 'customUrl', 'customModel', 'maxTokens', 'analysisReasoning', 'forceStreaming'].map(key => [key, settings?.[key]]));
+const connectionKey = settings => Object.fromEntries(['connectionSource', 'connectionProfileId', 'customUrl', 'customModel', 'maxTokens', 'thinkingEffort', 'analysisReasoning', 'forceStreaming'].map(key => [key, settings?.[key]]));
 
 export const GRAPH_RELATION_CONTRACT = `
 <two_stage_relationships>

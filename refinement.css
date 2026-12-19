@@ -3059,7 +3059,7 @@ div.scp-diff-semantic { display:flex; flex-direction:column; gap:12px; min-width
 .scp-memory-editor-overlay textarea.scp-dialog-input { width:100%; min-height:180px; height:clamp(180px,32dvh,360px); resize:vertical; line-height:1.6; margin:0; }
 .scp-memory-editor-overlay .scp-dialog-input { box-sizing:border-box; width:100%; margin:0; }
 .scp-memory-editor-overlay .scp-dialog-msg { margin:0; text-align:left; }
-.scp-memory-editor-overlay .scp-dialog-btns { margin-top:10px; position:sticky; bottom:0; background:var(--scp-bg,#17171d); padding-top:8px; }
+.scp-memory-editor-overlay .scp-dialog-btns { margin-top:12px; position:static; background:transparent; padding-top:4px; }
 .scp-memory-binding-hint { color:var(--scp-text-muted); font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
 .scp-memory-editor-error { color:var(--scp-danger,#f39494); font-size:12px; }
 
