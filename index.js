@@ -14857,7 +14857,7 @@ async function _saveCharacterField(char, fieldId, newValue, { personaId = null }
 async function createCharacterAPI(data, { journaled = true } = {}) {
     const ctx = SillyTavern.getContext();
     const refresh = ctx.getCharacters || window.getCharacters;
-    if (journaled && (typeof refresh !== 'function' || !Array.isArray(ctx.characters))) {
+    if (typeof refresh !== 'function' || !Array.isArray(ctx.characters)) {
         const error = new Error('Character refresh is unavailable. HTTP 200 alone cannot confirm creation. No character was created.');
         error.code = 'JOURNAL_HOST_UNAVAILABLE';
         throw error;
@@ -14882,33 +14882,35 @@ async function createCharacterAPI(data, { journaled = true } = {}) {
     const headers = { ...ctx.getRequestHeaders() };
     delete headers['Content-Type'];
 
-    let res;
+    // Once dispatched, even a lost response may have left a saved PNG. Never
+    // advertise a safe retry unless the request was rejected before dispatch.
     try {
-        res = await fetch('/api/characters/create', {
-            method: 'POST',
-            headers,
-            body: formData,
-            cache: 'no-cache',
-        });
-    } catch (err) {
-        console.error('[ST-Copilot-Debug] Network error during character post:', err);
-        _dbgAdd('CHAR_CREATE_NET_ERR', { error: err.message, stack: err.stack });
-        throw err;
-    }
+        let res;
+        try {
+            res = await fetch('/api/characters/create', {
+                method: 'POST',
+                headers,
+                body: formData,
+                cache: 'no-cache',
+            });
+        } catch (err) {
+            console.error('[ST-Copilot-Debug] Network error during character post:', err);
+            _dbgAdd('CHAR_CREATE_NET_ERR', { error: err.message, stack: err.stack });
+            throw err;
+        }
 
-    if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText);
-        console.error(`[ST-Copilot-Debug] API returned HTTP Error ${res.status}: ${errText}`);
-        _dbgAdd('CHAR_CREATE_HTTP_ERR', { status: res.status, text: errText });
-        throw new Error(`HTTP ${res.status}: ${errText}`);
-    }
+        if (!res.ok) {
+            const errText = await res.text().catch(() => res.statusText);
+            console.error(`[ST-Copilot-Debug] API returned HTTP Error ${res.status}: ${errText}`);
+            _dbgAdd('CHAR_CREATE_HTTP_ERR', { status: res.status, text: errText });
+            throw new Error(`HTTP ${res.status}: ${errText}`);
+        }
 
-    const newAvatar = (await res.text()).trim();
-    _dbgAdd('CHAR_CREATE_SERVER_OK', { avatar: newAvatar });
-    if (!/^[^/\\]+\.png$/i.test(newAvatar) || existing.has(newAvatar)) {
-        throw new Error('Character creation outcome is uncertain. Verify the returned avatar before retrying.');
-    }
-    if (journaled) {
+        const newAvatar = (await res.text()).trim();
+        _dbgAdd('CHAR_CREATE_SERVER_OK', { avatar: newAvatar });
+        if (!/^[^/\\]+\.png$/i.test(newAvatar) || existing.has(newAvatar)) {
+            throw new Error('Character creation outcome is uncertain. Verify the returned avatar before retrying.');
+        }
         // A successful creation response alone is insufficient on older hosts.
         const check = await fetch('/api/characters/get', {
             method: 'POST', headers: { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' },
@@ -14918,44 +14920,48 @@ async function createCharacterAPI(data, { journaled = true } = {}) {
         if (!saved || saved.avatar !== newAvatar || !saved.name) {
             throw new Error('Character creation outcome is uncertain. The new card could not be verified.');
         }
-    }
-    await refresh?.call(ctx);
-    const chars = SillyTavern.getContext().characters || window.characters || [];
-    const foundChar = chars.find(c => c.avatar === newAvatar);
-    if (foundChar) {
-        _dbgAdd('CHAR_CREATE_CACHE_FOUND', { name: foundChar.name, tags: foundChar.tags });
+        await refresh.call(ctx);
+        const chars = SillyTavern.getContext().characters || window.characters || [];
+        const foundChar = chars.find(c => c.avatar === newAvatar);
+        if (foundChar) {
+            _dbgAdd('CHAR_CREATE_CACHE_FOUND', { name: foundChar.name, tags: foundChar.tags });
 
-        if (typeof ctx.importTags === 'function') {
-            try {
-                const importResult = await ctx.importTags(foundChar, { importSetting: 3 });
-                _dbgAdd('CHAR_CREATE_IMPORT_TAGS_DONE', { result: importResult });
-            } catch (importErr) {
-                console.error('[ST-Copilot-Debug] Exception inside importTags():', importErr);
-                _dbgAdd('CHAR_CREATE_IMPORT_TAGS_FAIL', { error: importErr.message, stack: importErr.stack });
+            if (typeof ctx.importTags === 'function') {
+                try {
+                    const importResult = await ctx.importTags(foundChar, { importSetting: 3 });
+                    _dbgAdd('CHAR_CREATE_IMPORT_TAGS_DONE', { result: importResult });
+                } catch (importErr) {
+                    console.error('[ST-Copilot-Debug] Exception inside importTags():', importErr);
+                    _dbgAdd('CHAR_CREATE_IMPORT_TAGS_FAIL', { error: importErr.message, stack: importErr.stack });
+                }
+            } else {
+                _dbgAdd('CHAR_CREATE_IMPORT_TAGS_MISSING', { reason: 'ctx.importTags is not a function' });
             }
         } else {
-            _dbgAdd('CHAR_CREATE_IMPORT_TAGS_MISSING', { reason: 'ctx.importTags is not a function' });
+            console.error(`[ST-Copilot-Debug] Character "${newAvatar}" is missing from ST cache!`);
+            _dbgAdd('CHAR_CREATE_CACHE_MISSING', { avatar: newAvatar });
+            throw new Error('Character creation outcome is uncertain: the created character is absent after refresh.');
         }
-    } else {
-        console.error(`[ST-Copilot-Debug] Character "${newAvatar}" is missing from ST cache!`);
-        _dbgAdd('CHAR_CREATE_CACHE_MISSING', { avatar: newAvatar });
-        throw new Error('Character creation outcome is uncertain: the created character is absent after refresh.');
-    }
 
-    try {
-        if (typeof window.PrintCharacterList === 'function') {
-            window.PrintCharacterList();
+        try {
+            if (typeof window.PrintCharacterList === 'function') {
+                window.PrintCharacterList();
+            }
+            const es = ctx.eventSource || window.eventSource;
+            const et = ctx.event_types || window.event_types;
+            if (es && et?.CHARACTERS_UPDATED) {
+                es.emit(et.CHARACTERS_UPDATED);
+            }
+        } catch(e) {
+            console.warn('[ST-Copilot-Debug] UI redraw error:', e);
         }
-        const es = ctx.eventSource || window.eventSource;
-        const et = ctx.event_types || window.event_types;
-        if (es && et?.CHARACTERS_UPDATED) {
-            es.emit(et.CHARACTERS_UPDATED);
-        }
-    } catch(e) {
-        console.warn('[ST-Copilot-Debug] UI redraw error:', e);
-    }
 
-    return true;
+        return true;
+    } catch (cause) {
+        const error = new Error(`Character creation outcome is uncertain: ${cause.message}. Inspect the character list before creating another card.`, { cause });
+        error.code = 'CHARACTER_CREATION_UNCERTAIN';
+        throw error;
+    }
 }
 
 const MAX_LINKED_DOCUMENTS = 12;
@@ -20236,7 +20242,6 @@ function renderCharCreationCard(creationData, msgEl) {
             stripAndRemove();
         } catch (e) {
             if (!sourceCurrent()) return;
-            await transitionChangeProposalEvent(journalSession, proposalId, 'failed', { reason: `Outcome uncertain: ${e.message}` });
             console.error('[ST-Copilot-Debug] Character creation UI error:', e);
             toastr.error(`Failed: ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
             if (e?.code === 'JOURNAL_HOST_UNAVAILABLE') {
@@ -20245,8 +20250,9 @@ function renderCharCreationCard(creationData, msgEl) {
                 createBtn.textContent = 'Creation unavailable';
                 card.dataset.journalBlockReason = e.message;
             } else {
-                createBtn.disabled = false;
-                createBtn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create Character';
+                createBtn.disabled = true;
+                createBtn.title = e.message;
+                createBtn.textContent = 'Check character list';
             }
         }
     });

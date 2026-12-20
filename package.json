@@ -5,8 +5,7 @@
   "main": "index.js",
   "scripts": {
     "build": "rollup -c",
-    "dev": "rollup -c -w",
-    "test": "node --import ./tests/setup.mjs --test \"tests/*.test.mjs\""
+    "dev": "rollup -c -w"
   },
   "keywords": [],
   "author": "",

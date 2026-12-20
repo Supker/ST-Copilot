@@ -546,7 +546,6 @@ export function renderCharCreationCard(creationData, msgEl) {
             stripAndRemove();
         } catch (e) {
             if (!sourceCurrent()) return;
-            await transitionChangeProposalEvent(journalSession, proposalId, 'failed', { reason: `Outcome uncertain: ${e.message}` });
             console.error('[ST-Copilot-Debug] Character creation UI error:', e);
             toastr.error(`Failed: ${e.message}`, EXT_DISPLAY, { timeOut: 10000 });
             if (e?.code === 'JOURNAL_HOST_UNAVAILABLE') {
@@ -555,8 +554,9 @@ export function renderCharCreationCard(creationData, msgEl) {
                 createBtn.textContent = 'Creation unavailable';
                 card.dataset.journalBlockReason = e.message;
             } else {
-                createBtn.disabled = false;
-                createBtn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create Character';
+                createBtn.disabled = true;
+                createBtn.title = e.message;
+                createBtn.textContent = 'Check character list';
             }
         }
     });
